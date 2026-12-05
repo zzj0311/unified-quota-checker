@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { parseAntigravity, parseDesktopAntigravity } from '../providers/antigravity.mjs';
-import { codexHistoryReader, codexRecordedLimits, parseLimits } from '../providers/chatgpt.mjs';
+import codex, { codexHistoryReader, codexRecordedLimits, parseLimits } from '../providers/chatgpt.mjs';
 import cursor, { parseGrok } from '../providers/cursor.mjs';
 import gemini from '../providers/gemini.mjs';
 import kimi, { parseKimi, kimiHistoryReader } from '../providers/kimi.mjs';
@@ -50,9 +50,46 @@ test('Codex RPC negotiates stdio, prioritizes the multi-bucket response and keep
     info: { total_token_usage: { input_tokens: 27, cached_input_tokens: 17, output_tokens: 4 } },
     rate_limits: { primary: { used_percent: 99, resets_at: Date.parse(sessionReset) / 1000, window_minutes: 300 } },
   } };
-  assert.deepEqual(read(record), { timestamp: start, input: 10, output: 4, cacheRead: 17, cacheWrite: null });
+  assert.deepEqual(read(record), { timestamp: start, input: 10, output: 4, cacheRead: 17, cacheWrite: null,
+    tokensForEstimate: 31, primaryReset: Date.parse(sessionReset), secondaryReset: null });
   assert.equal(read(record), null);
   assert.equal(codexRecordedLimits(record, now).quotas[0].remainingPercent, 1);
+});
+
+test('Codex estimates each active window from matching local subscription records', async t => {
+  const home = await temporary(t);
+  const sessions = join(home, 'sessions');
+  await mkdir(sessions);
+  await writeFile(join(home, 'auth.json'), JSON.stringify({ tokens: { access_token: 'fake-token' } }));
+  const shortReset = Date.parse(sessionReset) / 1000;
+  const weekReset = Date.parse(weeklyReset) / 1000;
+  const tokenRecord = (timestamp, input, output, short, weekly, limitId = 'codex') => ({
+    type: 'event_msg', timestamp, payload: { type: 'token_count', info: { last_token_usage: {
+      input_tokens: input, cached_input_tokens: 50, output_tokens: output, cache_write_input_tokens: 20,
+    } }, rate_limits: { limit_id: limitId, primary: { resets_at: short }, secondary: { resets_at: weekly } } },
+  });
+  const events = [
+    tokenRecord('2026-11-29T12:00:00Z', 100, 25, shortReset - 172800, weekReset),
+    tokenRecord('2026-11-30T23:20:00Z', 200, 50, shortReset, weekReset),
+    tokenRecord('2026-11-30T23:25:00Z', 1000, 300, shortReset + 60, weekReset + 60),
+    tokenRecord('2026-11-30T23:30:00Z', 2000, 500, shortReset, weekReset, 'feature'),
+  ];
+  await writeFile(join(sessions, 'rollout-estimates.jsonl'), events.map(event => JSON.stringify(event)).join('\n') + '\n');
+  const result = await codex.collect(account('chatgpt', { home, historyDays: 1 }), {
+    env: {}, now, signal: AbortSignal.timeout(4000), request: async () => ({
+      rate_limit: { primary_window: { used_percent: 25, limit_window_seconds: 18000, reset_at: shortReset },
+        secondary_window: { used_percent: 50, limit_window_seconds: 604800, reset_at: weekReset } },
+      additional_rate_limits: [{ limit_id: 'feature', rate_limit: { primary_window: {
+        used_percent: 10, limit_window_seconds: 18000, reset_at: shortReset,
+      } } }],
+    }),
+  });
+  const byId = new Map(result.quotas.map(item => [item.id, item]));
+  assert.equal(byId.get('codex-primary').estimatedTotalTokens, 1000);
+  assert.equal(byId.get('codex-secondary').estimatedTotalTokens, 750);
+  assert.equal(byId.get('codex-secondary').estimatePartial, true);
+  assert.equal(byId.get('feature-primary').estimatedTotalTokens, undefined);
+  assert.equal(result.tokenUsage.output, 850);
 });
 
 test('Antigravity keeps the model groups and per-bucket resets distinct', () => {

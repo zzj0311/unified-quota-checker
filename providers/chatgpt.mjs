@@ -1,15 +1,17 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { count, makeTokenUsage, ProviderError, quota, usedToRemaining, windowLabel } from '../src/model.mjs';
+import { count, estimateTotalTokens, makeTokenUsage, ProviderError, quota, usedToRemaining, windowLabel } from '../src/model.mjs';
 import { childEnvironment, codexRpc } from '../src/process.mjs';
-import { eventTime, historyRange, readHistory } from '../src/history.mjs';
+import { eventTime, historyRange, readHistoryEvents } from '../src/history.mjs';
 
 const usagePage = 'https://chatgpt.com/codex/cloud/settings/analytics#usage';
 const usageResponse = '/backend-api/wham/usage';
 const usageEndpoint = new URL(usageResponse, usagePage).href;
 const chromeSource = 'Codex usage page in Chrome';
 const authSource = 'Codex sign-in';
+const weekMs = 7 * 86_400_000;
+const historyScope = 'Local Codex session logs';
 
 function codexHome(account, env) {
   return resolve(account.options.home ?? env.CODEX_HOME ?? join(homedir(), '.codex'));
@@ -124,19 +126,41 @@ export function codexHistoryReader() {
     }
     if (Object.values(deltas).every(value => value === null || value === 0)) return null;
     const cacheRead = deltas.cached_input_tokens;
+    const limits = event.payload.rate_limits;
+    const mainLimits = !limits?.limit_id || limits.limit_id === 'codex' ? limits : null;
     return {
       timestamp,
       input: deltas.input_tokens === null || cacheRead === null ? null : Math.max(0, deltas.input_tokens - cacheRead),
       output: deltas.output_tokens, cacheRead, cacheWrite: deltas.cache_write_input_tokens,
+      tokensForEstimate: (deltas.input_tokens ?? cacheRead ?? 0) + (deltas.output_tokens ?? 0),
+      primaryReset: eventTime(mainLimits?.primary?.resets_at),
+      secondaryReset: eventTime(mainLimits?.secondary?.resets_at),
     };
   };
+}
+
+function estimateCodexQuotas(quotas, rows, now) {
+  return quotas.map(item => {
+    const resetField = { 'codex-primary': 'primaryReset', 'codex-secondary': 'secondaryReset' }[item.id];
+    const reset = eventTime(item.resetAt);
+    const remaining = item.remainingPercent;
+    if (!resetField || reset === null || !item.durationMinutes || !(remaining > 0 && remaining < 100)) return item;
+    const start = reset - item.durationMinutes * 60_000;
+    if (now < start || now >= reset) return item;
+    const tokensUsed = rows.reduce((sum, row) => row[resetField] === reset && row.timestamp >= start && row.timestamp <= now
+      ? sum + row.tokensForEstimate : sum, 0);
+    const estimate = estimateTotalTokens(tokensUsed, 100 - remaining);
+    if (estimate === null) return item;
+    return { ...item, estimatedTotalTokens: estimate, estimatePartial: true,
+      estimateNote: 'Based on tokens recorded in local Codex sessions for this window. Activity from other devices or shared ChatGPT usage can also affect the meter.' };
+  });
 }
 
 export function codexRecordedLimits(event, now) {
   if (event?.type !== 'event_msg' || event.payload?.type !== 'token_count') return null;
   const timestamp = eventTime(event.timestamp);
   const raw = event.payload.rate_limits;
-  if (timestamp === null || timestamp > now || now - timestamp > 7 * 86_400_000 || !raw) return null;
+  if (timestamp === null || timestamp > now || now - timestamp > weekMs || !raw) return null;
   if (raw.limit_id && raw.limit_id !== 'codex') return null;
   const convert = item => item && ({ usedPercent: item.used_percent, windowDurationMins: item.window_minutes, resetsAt: item.resets_at });
   const quotas = parseLimits({ rateLimits: { primary: convert(raw.primary), secondary: convert(raw.secondary) } });
@@ -161,15 +185,20 @@ export default {
     const [rpc, usage] = await Promise.allSettled([
       cli ? codexRpc(executable, { env: childEnvironment(env, { CODEX_HOME: home }) }, AbortSignal.any([signal, AbortSignal.timeout(12_000)]))
         : liveLimits(account, home, { browser, request, signal }),
-      readHistory({ roots: ['sessions', 'archived_sessions'].map(dir => join(home, dir)), matches: file => /[/\\]rollout-.*\.jsonl$/i.test(file),
-        makeReader: codexHistoryReader, range, scope: 'Local Codex session logs', signal: AbortSignal.any([signal, AbortSignal.timeout(4_000)]),
+      readHistoryEvents({ roots: ['sessions', 'archived_sessions'].map(dir => join(home, dir)), matches: file => /[/\\]rollout-.*\.jsonl$/i.test(file),
+        makeReader: codexHistoryReader, range: { start: Math.min(range.start, now - weekMs), end: now },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(4_000)]),
         inspect(event) {
           const snapshot = codexRecordedLimits(event, now);
           if (snapshot && (!recorded || recorded.timestamp < snapshot.timestamp)) recorded = snapshot;
         } }),
     ]);
-    const quotas = rpc.status === 'fulfilled' ? rpc.value.quotas ?? parseLimits(rpc.value.limits) : [];
-    let tokenUsage = usage.status === 'fulfilled' ? usage.value : null;
+    const history = usage.value;
+    const rows = history?.rows ?? [];
+    const quotas = rpc.status === 'fulfilled' ? estimateCodexQuotas(rpc.value.quotas ?? parseLimits(rpc.value.limits), rows, now) : [];
+    const displayedRows = rows.filter(row => row.timestamp >= range.start);
+    let tokenUsage = displayedRows.length ? makeTokenUsage({ scope: historyScope, startAt: range.start, endAt: range.end,
+      rows: displayedRows, partial: history.partial }) : null;
     const lifetimeTokens = count(rpc.value?.activity?.summary?.lifetimeTokens);
     if (!tokenUsage && lifetimeTokens !== null) tokenUsage = makeTokenUsage({ scope: 'Codex account activity (lifetime)', aggregateTokens: lifetimeTokens });
     if (!quotas.length && recorded) return {

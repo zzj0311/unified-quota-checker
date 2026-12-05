@@ -16,7 +16,7 @@ export function eventTime(value) {
   return date ? Date.parse(date) : null;
 }
 
-export async function readHistory({ root, roots = [root], matches, makeReader, range, scope, signal, inspect }) {
+export async function readHistoryEvents({ root, roots = [root], matches, makeReader, range, signal, inspect }) {
   const rows = [];
   let partial = false;
   let visited = 0;
@@ -56,5 +56,11 @@ export async function readHistory({ root, roots = [root], matches, makeReader, r
   }
 
   for (const dir of roots) await walk(dir, 0);
+  return { rows, partial };
+}
+
+export async function readHistory(options) {
+  const { rows, partial } = await readHistoryEvents(options);
+  const { scope, range } = options;
   return rows.length ? makeTokenUsage({ scope, startAt: range.start, endAt: range.end, rows, partial }) : null;
 }

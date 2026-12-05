@@ -6,7 +6,8 @@ export function demoSnapshot(now = Date.now(), accountId) {
     rows: [{ input, output, cacheRead, cacheWrite }] });
   const accounts = [
     { id: 'chatgpt', label: 'Codex', source: 'Codex app server', quotas: [
-      window('codex-primary', 'Codex', '5-hour', 71, 3.5), window('codex-secondary', 'Codex', 'Weekly', 39, 70),
+      { ...window('codex-primary', 'Codex', '5-hour', 71, 3.5), estimatedTotalTokens: 412000, estimatePartial: true },
+      { ...window('codex-secondary', 'Codex', 'Weekly', 39, 70), estimatedTotalTokens: 1480000, estimatePartial: true },
     ], tokenUsage: tokens('Local Codex session logs', 124381, 28151, 731691, null) },
     { id: 'antigravity', label: 'Antigravity', source: 'Antigravity CLI /usage', quotas: [
       window('gemini-5h', 'Gemini models', '5-hour', 83, 4.2), window('gemini-weekly', 'Gemini models', 'Weekly', 54, 32),

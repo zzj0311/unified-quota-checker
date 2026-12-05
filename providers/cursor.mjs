@@ -1,6 +1,6 @@
 import { credential } from '../src/http.mjs';
 import { eventTime, historyRange } from '../src/history.mjs';
-import { count, iso, makeTokenUsage, number, ProviderError, quota, tokenFields } from '../src/model.mjs';
+import { count, estimateTotalTokens, iso, makeTokenUsage, number, ProviderError, quota, tokenFields } from '../src/model.mjs';
 
 const origin = 'https://cursor.com';
 const usagePage = `${origin}/dashboard?tab=usage`;
@@ -115,8 +115,7 @@ function estimateAllowance(rows, percentUsed, partial) {
     if (row.included !== true) continue;
     for (const field of tokenFields) includedTokens += row[field] ?? 0;
   }
-  if (!includedTokens) return undefined;
-  const total = count(Math.round(Number((includedTokens * 100 / percentUsed).toPrecision(3))));
+  const total = estimateTotalTokens(includedTokens, percentUsed);
   if (total === null) return undefined;
   return { estimatedTotalTokens: total, estimatePartial: partial || rows.some(row => row.included === null) };
 }

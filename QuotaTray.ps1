@@ -268,7 +268,8 @@ function New-QuotaCard($Account) {
                 $estimateText = 'Estimated total {0:N0} tokens' -f $q.estimatedTotalTokens
                 if ($q.estimatePartial) { $estimateText += $dot + 'Partial history' }
                 $estimate = New-Label $estimateText $fontSmall $secondaryText 13 ($y - 7) 358 24
-                $tooltip.SetToolTip($estimate, 'Included tokens recorded this period divided by the used fraction. The estimate depends on the mix of models and token types.')
+                $estimateNote = if ($q.estimateNote) { $q.estimateNote } else { 'Included tokens recorded this period divided by the used fraction. The estimate depends on the mix of models and token types.' }
+                $tooltip.SetToolTip($estimate, $estimateNote)
                 $card.Controls.Add($estimate)
                 $y += 26
             }

@@ -66,3 +66,8 @@ export function fractionToPercent(value) {
   const fraction = within(value, 1);
   return fraction === null ? null : fraction * 100;
 }
+
+export function estimateTotalTokens(tokensUsed, percentUsed) {
+  if (!(tokensUsed > 0 && percentUsed > 0 && percentUsed <= 100)) return null;
+  return count(Math.round(Number((tokensUsed * 100 / percentUsed).toPrecision(3))));
+}

@@ -43,6 +43,8 @@ The default token history window is seven days. Use `historyDays` in an account'
 
 Cursor defaults to the active billing cycle for Cursor plan tokens and the active week for Grok Bot tokens, when the dashboard supplies those dates. `historyDays` overrides the displayed history window. Each estimate divides the recorded included tokens by the used fraction for the same allowance and period. The estimate depends on the mix of models and token types. The tray labels estimates based on partial histories and shows an estimate once there is included usage to calculate from. [Cursor's explanation of the two allowances](https://forum.cursor.com/t/does-grok-bot-consume-cursor-quota/171742/5)
 
+Codex estimates its active subscription windows using input and output tokens from local Codex events with the same reset time. The tray marks those estimates as partial because other devices, cloud tasks, or shared ChatGPT usage can also affect the allowance. The estimate appears when an active window reports some usage and still has allowance remaining. [OpenAI's guide to usage limits](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-usage-limits)
+
 Gemini web is the consumer app. Google AI Studio is a developer workbench for trying models, prototyping applications, and managing Gemini API keys. The Gemini API has separate project-level quotas such as requests per minute, input tokens per minute, and requests per day. You can see them under AI Studio's active rate limits. [Google's Gemini API rate-limit documentation](https://aistudio.google.com/docs/rate-limits)
 
 ## Add an account or provider
