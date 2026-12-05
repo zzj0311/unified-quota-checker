@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { compareVersions, downloadRelease, fetchRelease, portableName, selectRelease } from '../src/release.mjs';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { compareVersions, downloadRelease, fetchRelease, installArchive, portableName, selectRelease } from '../src/release.mjs';
 
 const bytes = Buffer.from('synthetic portable archive');
 const digest = createHash('sha256').update(bytes).digest('hex');
@@ -48,4 +51,34 @@ test('the updater can use the public release page and matching SHA-256 asset und
     return new Response(`${digest}  ${name}\n`);
   };
   assert.deepEqual(await fetchRelease('0.1.9', repository, fetcher), { version: '0.1.10', url, digest, size: null });
+});
+
+test('the Windows updater works when the parent has an incompatible PowerShell module path', { skip: process.platform !== 'win32' }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'quota-upgrade-test-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const fixture = join(root, 'new');
+  const archive = join(root, 'fixture.zip');
+  const current = join(root, 'old');
+  const output = join(root, 'releases');
+  await Promise.all([mkdir(join(fixture, 'src'), { recursive: true }), mkdir(join(fixture, 'runtime'), { recursive: true }), mkdir(current), mkdir(output)]);
+  await Promise.all([
+    writeFile(join(fixture, 'package.json'), JSON.stringify({ version: '0.1.10' })),
+    writeFile(join(fixture, 'portable-release.json'), JSON.stringify({ version: '0.1.10', repository, platform: 'windows-x64' })),
+    ...['Start-QuotaTray.vbs', 'QuotaTray.ps1', 'src/cli.mjs', 'runtime/node.exe'].map(path => writeFile(join(fixture, path), 'Fixture only')),
+    writeFile(join(current, 'accounts.json'), 'local account configuration'),
+    writeFile(join(output, '.quota-active-release'), portableName('0.1.9')),
+  ]);
+  const powershell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-Command',
+    'Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory($env:QUOTA_FIXTURE, $env:QUOTA_FIXTURE_ZIP)'],
+  { env: { ...process.env, QUOTA_FIXTURE: fixture, QUOTA_FIXTURE_ZIP: archive }, timeout: 6000 });
+  const sha = createHash('sha256').update(await readFile(archive)).digest('hex');
+  const args = { archive, release: { version: '0.1.10', digest: sha }, repository, current, output,
+    installer: fileURLToPath(new URL('../scripts/Install-PortableUpdate.ps1', import.meta.url)),
+    env: { ...process.env, PSModulePath: join(root, 'nonexistent-module-dir') } };
+  const launcher = await installArchive(args);
+  assert.equal(launcher, join(output, portableName('0.1.10'), 'Start-QuotaTray.vbs'));
+  assert.equal(await readFile(join(output, portableName('0.1.10'), 'accounts.json'), 'utf8'), 'local account configuration');
+  assert.equal(await readFile(join(output, '.quota-active-release'), 'utf8'), portableName('0.1.10'));
+  assert.equal(await installArchive(args), launcher);
 });

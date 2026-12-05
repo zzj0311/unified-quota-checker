@@ -124,6 +124,23 @@ export async function fetchRelease(version, repository, fetcher = fetch) {
   return selectRelease(await response.json(), version, repository);
 }
 
+export async function installArchive({ archive, release, repository, current, output, installer, env = process.env }) {
+  const powershell = join(env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  // PowerShell 7 passes its own module search path to Node. The installer needs Windows PowerShell's defaults.
+  const installerEnv = Object.fromEntries(Object.entries(env).filter(([key]) => key.toLowerCase() !== 'psmodulepath'));
+  try {
+    const { stdout } = await exec(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File',
+      installer, '-Archive', archive, '-Sha256', release.digest, '-Version', release.version, '-Repository', repository,
+      '-CurrentDirectory', resolve(current), '-OutputDirectory', output],
+    { encoding: 'utf8', windowsHide: true, timeout: 35_000, env: installerEnv });
+    const launcher = stdout.trim();
+    if (launcher === join(output, portableName(release.version), 'Start-QuotaTray.vbs')) return launcher;
+  } catch (error) {
+    if (error.killed) throw new Error('Windows PowerShell timed out while extracting the verified update.');
+  }
+  throw new Error('The verified download could not be extracted into a new portable folder.');
+}
+
 async function main() {
   const [command, expectedVersion] = process.argv.slice(2);
   if (!['check', 'install'].includes(command)) throw new Error('Use check or install.');
@@ -147,16 +164,9 @@ async function main() {
     const hasLocalBuild = await access(localBuild).then(() => true, () => false);
     const output = process.env.QUOTA_RELEASE_HOME ? resolve(process.env.QUOTA_RELEASE_HOME) : portable && basename(root) === portableName(pkg.version)
       ? dirname(root) : hasLocalBuild ? localBuild : join(process.env.LOCALAPPDATA ?? homedir(), 'UnifiedQuotaChecker', 'releases');
-    const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    try {
-      const { stdout } = await exec(powershell, ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'RemoteSigned', '-File',
-        join(root, 'scripts', 'Install-PortableUpdate.ps1'), '-Archive', archive, '-Sha256', release.digest,
-        '-Version', release.version, '-Repository', repository, '-CurrentDirectory', root, '-OutputDirectory', output],
-      { encoding: 'utf8', windowsHide: true, timeout: 90_000 });
-      const launcher = stdout.trim();
-      if (launcher !== join(output, portableName(release.version), 'Start-QuotaTray.vbs')) throw new Error('The update returned an unexpected launcher path.');
-      return { installed: release.version, launcher };
-    } catch { throw new Error('The verified download could not be extracted into a new portable folder.'); }
+    const launcher = await installArchive({ archive, release, repository, current: root, output,
+      installer: join(root, 'scripts', 'Install-PortableUpdate.ps1') });
+    return { installed: release.version, launcher };
   } finally {
     await rm(archive, { force: true }).catch(() => {});
     await rmdir(directory).catch(() => {});
