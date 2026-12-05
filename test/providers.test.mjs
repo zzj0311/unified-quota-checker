@@ -130,6 +130,27 @@ test('Cursor keeps Grok weekly apart from billing and reads all four token count
   assert.equal(Date.parse(trial.expiresAt), Date.parse(weeklyReset));
 });
 
+test('Cursor keeps token totals when a later page fails', async () => {
+  let historyPages = 0;
+  const request = async (url, { body, timeoutMs }) => {
+    if (url.endsWith('usage-summary')) return { individualUsage: { plan: { totalPercentUsed: 20 } } };
+    if (url.endsWith('get-sand-usage-status')) return {};
+    assert.equal(body.page, ++historyPages);
+    assert.ok(timeoutMs > 0 && timeoutMs <= 4000);
+    if (historyPages === 2) throw new ProviderError('Usage request timed out.');
+    return { totalUsageEventsCount: 1001, usageEventsDisplay: Array.from({ length: body.pageSize }, (_, id) => ({
+      usageEventId: String(id), tokenUsage: id === 0 ? { inputTokens: 36, cacheReadTokens: 5 } : { totalCents: 0 },
+    })) };
+  };
+  const result = await cursor.collect(account('cursor', { source: 'cookie' }), { env: { QUOTA_CURSOR_COOKIE: 'demo=1' }, now, request });
+  assert.equal(historyPages, 2);
+  assert.equal(result.quotas[0].remainingPercent, 80);
+  assert.equal(result.tokenUsage.input, 36);
+  assert.equal(result.tokenUsage.cacheRead, 5);
+  assert.equal(result.tokenUsage.cacheWrite, null);
+  assert.equal(result.tokenUsage.partial, true);
+});
+
 test('Kimi shows only one shared pool for a monthly-only membership', async t => {
   const root = await temporary(t);
   const raw = { usages: { limit_month_total: { used_ratio: 0.4, reset_time: weeklyReset }, limit_month_code: { used_ratio: 0.1 } } };

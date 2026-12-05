@@ -23,6 +23,8 @@ powershell.exe -NoProfile -STA -ExecutionPolicy RemoteSigned -File .\QuotaTray.p
 
 ## Connect your accounts
 
+The tray refreshes every five minutes while it is running. **Refresh** checks immediately. Each account shows when its displayed reading was updated, or when it was last checked if no reading is available. The app version appears next to **AI Quotas**.
+
 Right-click **AI Quotas → Connect with Chrome**, choose an account, and sign in on the provider’s website. Close the dedicated Chrome windows after signing in, then click **Refresh**. The tray starts Chrome only when refreshing configured profiles. It keeps browser profiles under `%LOCALAPPDATA%\UnifiedQuotaChecker\ChromeProfiles`, outside Google Drive. The default accounts share one dedicated profile. Additional account IDs each get their own profile.
 
 The tray reads usage in Chrome over a private process pipe. Chrome manages the sign-ins. Set `QUOTA_CHROME_EXE` to an absolute path if Chrome is installed in a nonstandard location. **Edit local settings or Kimi API key** opens `%LOCALAPPDATA%\UnifiedQuotaChecker\credentials.env` for optional settings, and `QUOTA_ENV_FILE` can point to another local file.

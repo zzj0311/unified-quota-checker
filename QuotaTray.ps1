@@ -5,6 +5,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
 
 $root = $PSScriptRoot
+$appVersion = (Get-Content -Raw -LiteralPath (Join-Path $root 'package.json') | ConvertFrom-Json).version
 function Find-NodeRuntime {
     if ($env:QUOTA_NODE_EXE) { return $env:QUOTA_NODE_EXE }
     $portablePaths = @((Join-Path $root 'runtime\node.exe'), 'G:\build\unifiedQuotaChecker\runtime\node.exe')
@@ -121,8 +122,11 @@ $form.Font = $font
 $form.KeyPreview = $true
 $tooltip = [Windows.Forms.ToolTip]::new()
 
-$title = New-Label 'AI Quotas' $fontTitle $primaryText 16 9 270 43
+$title = New-Label 'AI Quotas' $fontTitle $primaryText 16 9 135 43
 $form.Controls.Add($title)
+$versionLabel = New-Label "v$appVersion" $fontSmall $secondaryText 151 18 110 28
+$versionLabel.TextAlign = 'MiddleLeft'
+$form.Controls.Add($versionLabel)
 $refreshButton = New-Button 'Refresh' 338 16 83 29
 $form.Controls.Add($refreshButton)
 $summaryLabel = New-Label 'Checking accounts...' $fontSmall $secondaryText 18 51 402 21
@@ -168,14 +172,21 @@ function New-QuotaCard($Account) {
     $card.Margin = [Windows.Forms.Padding]::new(0, 0, 0, 9)
     $heading = New-Label $Account.label $fontStrong $primaryText 13 10 251 27
     $card.Controls.Add($heading)
-    $y = 44
+    $y = 39
     if ($Account.status -ne 'ok') {
         $statusText = switch ($Account.status) { 'stale' { 'Last reading' } 'partial' { 'Limited data' } default { 'Unavailable' } }
         $status = New-Label $statusText $fontSmall $warningColor 252 13 119 24
         $status.TextAlign = 'MiddleRight'
         $card.Controls.Add($status)
-        $checkedAt = Get-Instant $Account.checkedAt
-        if ($Account.status -eq 'stale' -and $checkedAt) { $tooltip.SetToolTip($status, 'Last successful check ' + $checkedAt.LocalDateTime.ToString('g')) }
+    }
+    $checkedAt = Get-Instant $Account.checkedAt
+    if ($checkedAt) {
+        $prefix = if ($Account.status -eq 'unavailable') { 'Checked' } else { 'Updated' }
+        $localTime = $checkedAt.ToLocalTime()
+        $timestamp = New-Label "$prefix $($localTime.ToString('MMM d, HH:mm'))" $fontSmall $secondaryText 13 $y 358 22
+        $tooltip.SetToolTip($timestamp, "$prefix $($localTime.ToString('yyyy-MM-dd HH:mm:ss zzz'))")
+        $card.Controls.Add($timestamp)
+        $y += 28
     }
     if ($Account.message) {
         $message = New-Label $Account.message $fontSmall $warningColor 13 $y 358 39
@@ -492,7 +503,7 @@ try {
     [void]$menu.Items.Add('Quit', $null, { $context.ExitThread() })
     $tray = [Windows.Forms.NotifyIcon]::new()
     $tray.Icon = $trayIcon
-    $tray.Text = 'AI Quotas'
+    $tray.Text = "AI Quotas v$appVersion"
     $tray.ContextMenuStrip = $menu
     $tray.Add_MouseClick({ param($sender, $eventArgs) if ($eventArgs.Button -eq 'Left') { Show-Popup } })
     $tray.Visible = $true
