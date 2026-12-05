@@ -4,7 +4,7 @@ import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { compareVersions, downloadRelease, portableName, selectRelease } from '../src/release.mjs';
+import { compareVersions, downloadRelease, fetchRelease, portableName, selectRelease } from '../src/release.mjs';
 
 const bytes = Buffer.from('synthetic portable archive');
 const digest = createHash('sha256').update(bytes).digest('hex');
@@ -37,4 +37,15 @@ test('the updater verifies the exact archive through GitHub redirects and remove
   await assert.rejects(downloadRelease({ ...release, digest: 'a'.repeat(64) }, invalid, { fetcher }), /SHA-256/);
   await assert.rejects(access(invalid), { code: 'ENOENT' });
   await assert.rejects(downloadRelease(release, invalid, { fetcher: async () => Response.redirect('https://example.org/archive') }), /unexpected host/);
+});
+
+test('the updater can use the public release page and matching SHA-256 asset under the API rate limit', async () => {
+  const latest = `https://github.com/${repository}/releases/latest`;
+  const fetcher = async request => {
+    if (String(request).startsWith('https://api.github.com')) return new Response('{}', { status: 403 });
+    if (String(request) === latest) return Response.redirect(`https://github.com/${repository}/releases/tag/${tag}`);
+    assert.equal(String(request), `${url}.sha256`);
+    return new Response(`${digest}  ${name}\n`);
+  };
+  assert.deepEqual(await fetchRelease('0.1.9', repository, fetcher), { version: '0.1.10', url, digest, size: null });
 });

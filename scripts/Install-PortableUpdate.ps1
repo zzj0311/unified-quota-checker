@@ -59,10 +59,16 @@ if ([IO.Directory]::Exists($target)) {
 }
 $activeFile = Join-Path $output '.quota-active-release'
 $newActiveFile = Join-Path $output ('.quota-active-' + [Guid]::NewGuid().ToString('N'))
-try {
-    [IO.File]::WriteAllText($newActiveFile, $name, [Text.UTF8Encoding]::new($false))
-    if ([IO.File]::Exists($activeFile)) { [IO.File]::Replace($newActiveFile, $activeFile, $null) }
-    else { [IO.File]::Move($newActiveFile, $activeFile) }
-} finally { if ([IO.File]::Exists($newActiveFile)) { [IO.File]::Delete($newActiveFile) } }
+if (-not [IO.File]::Exists($activeFile) -or [IO.File]::ReadAllText($activeFile) -ne $name) {
+    $backup = "$newActiveFile.bak"
+    try {
+        [IO.File]::WriteAllText($newActiveFile, $name, [Text.UTF8Encoding]::new($false))
+        if ([IO.File]::Exists($activeFile)) { [IO.File]::Replace($newActiveFile, $activeFile, $backup) }
+        else { [IO.File]::Move($newActiveFile, $activeFile) }
+    } finally {
+        if ([IO.File]::Exists($newActiveFile)) { [IO.File]::Delete($newActiveFile) }
+        if ([IO.File]::Exists($backup)) { [IO.File]::Delete($backup) }
+    }
+}
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 [Console]::WriteLine((Join-Path $target 'Start-QuotaTray.vbs'))

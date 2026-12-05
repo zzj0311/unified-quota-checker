@@ -12,7 +12,7 @@ When running from this source checkout, the launcher also looks for the portable
 
 ## Update the app
 
-Right-click the tray icon and choose **Check for updates**. If you accept a newer version, the app downloads the public GitHub Release, verifies GitHub's SHA-256 digest, and starts the new portable copy alongside the old one. The updater carries over `accounts.json` and top-level `.mjs` provider extensions. Credential files under `%LOCALAPPDATA%` are shared across portable versions. The launcher in an earlier portable folder opens the active version in the same parent folder.
+Right-click the tray icon and choose **Check for updates**. If you accept a newer version, the app downloads the public GitHub Release, verifies its SHA-256 checksum, and starts the new portable copy alongside the old one. The updater carries over `accounts.json` and top-level `.mjs` provider extensions. Credential files under `%LOCALAPPDATA%` are shared across portable versions. The launcher in an earlier portable folder opens the active version in the same parent folder. Set `QUOTA_RELEASE_HOME` to choose a different updates directory.
 
 ```powershell
 node src/cli.mjs show

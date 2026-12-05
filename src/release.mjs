@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { access, mkdtemp, readFile, rm, rmdir } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
@@ -45,8 +45,8 @@ export function selectRelease(data, version, repository) {
   return { version: candidate, url, digest, size: asset.size };
 }
 
-export async function downloadRelease(release, destination, { fetcher = fetch, signal = AbortSignal.timeout(180_000) } = {}) {
-  let url = new URL(release.url);
+async function assetResponse(address, fetcher, signal) {
+  let url = new URL(address);
   let response;
   for (let redirects = 0; redirects <= 3; redirects++) {
     if (url.protocol !== 'https:' || url.port || url.username || url.password || !assetHosts.has(url.hostname)) {
@@ -60,31 +60,65 @@ export async function downloadRelease(release, destination, { fetcher = fetch, s
     url = new URL(target, url);
   }
   if (!response?.ok || !response.body) throw new Error('GitHub did not return the portable archive.');
+  return response;
+}
+
+export async function downloadRelease(release, destination, { fetcher = fetch, signal = AbortSignal.timeout(180_000) } = {}) {
+  const response = await assetResponse(release.url, fetcher, signal);
   const hash = createHash('sha256');
   let total = 0;
   const verify = new Transform({
     transform(chunk, _encoding, callback) {
       total += chunk.length;
-      if (total > release.size || total > zipLimit) return callback(new Error('The update exceeds the size reported by GitHub.'));
+      if (total > (release.size ?? zipLimit)) return callback(new Error('The update exceeds the permitted download size.'));
       hash.update(chunk);
       callback(null, chunk);
     },
   });
   try {
     await pipeline(Readable.fromWeb(response.body), verify, createWriteStream(destination, { flags: 'wx' }), { signal });
-    if (total !== release.size || hash.digest('hex') !== release.digest) throw new Error('The download failed its GitHub SHA-256 verification.');
+    if ((release.size !== null && total !== release.size) || hash.digest('hex') !== release.digest) throw new Error('The download failed its GitHub SHA-256 verification.');
   } catch (error) {
     if (error.code !== 'EEXIST') await rm(destination, { force: true }).catch(() => {});
     throw error;
   }
 }
 
-async function fetchRelease(version, repository) {
+async function fetchReleaseFromWebsite(version, repository, fetcher) {
+  const origin = `https://github.com/${repository}/releases`;
+  const signal = AbortSignal.timeout(12_000);
+  const latest = await fetcher(`${origin}/latest`, { redirect: 'manual', signal });
+  const location = latest.headers.get('location');
+  await latest.body?.cancel().catch(() => {});
+  if (!location || ![301, 302, 303, 307, 308].includes(latest.status)) throw new Error('GitHub did not resolve its latest release.');
+  const target = new URL(location, origin).href;
+  const prefix = `${origin}/tag/v`;
+  if (!target.startsWith(prefix)) throw new Error('GitHub returned an unexpected release location.');
+  const candidate = target.slice(prefix.length);
+  if (compareVersions(candidate, version) <= 0) return null;
+  const name = `${portableName(candidate)}.zip`;
+  const url = `${origin}/download/v${candidate}/${name}`;
+  const checksum = await assetResponse(`${url}.sha256`, fetcher, signal);
+  let value = '';
+  for await (const chunk of Readable.fromWeb(checksum.body)) {
+    value += chunk.toString('utf8');
+    if (value.length > 512) throw new Error('The GitHub checksum file is larger than expected.');
+  }
+  const [digest, filename, extra] = value.trim().split(/\s+/);
+  if (!/^[a-f0-9]{64}$/i.test(digest) || filename !== name || extra) throw new Error('Invalid SHA-256 file from the GitHub release.');
+  return { version: candidate, url, digest: digest.toLowerCase(), size: null };
+}
+
+export async function fetchRelease(version, repository, fetcher = fetch) {
   if (!repositoryPattern.test(repository)) throw new Error('Invalid GitHub repository configuration.');
-  const response = await fetch(`https://api.github.com/repos/${repository}/releases/latest`, {
+  const response = await fetcher(`https://api.github.com/repos/${repository}/releases/latest`, {
     headers: { accept: 'application/vnd.github+json', 'user-agent': 'unified-quota-checker' },
     redirect: 'error', signal: AbortSignal.timeout(9000),
-  });
+  }).catch(() => null);
+  if (!response || [403, 429].includes(response.status)) {
+    await response?.body?.cancel().catch(() => {});
+    return fetchReleaseFromWebsite(version, repository, fetcher);
+  }
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`GitHub update check returned HTTP ${response.status}.`);
   return selectRelease(await response.json(), version, repository);
@@ -111,7 +145,7 @@ async function main() {
     await downloadRelease(release, archive);
     const localBuild = 'G:\\build\\unifiedQuotaChecker';
     const hasLocalBuild = await access(localBuild).then(() => true, () => false);
-    const output = portable && basename(root) === portableName(pkg.version)
+    const output = process.env.QUOTA_RELEASE_HOME ? resolve(process.env.QUOTA_RELEASE_HOME) : portable && basename(root) === portableName(pkg.version)
       ? dirname(root) : hasLocalBuild ? localBuild : join(process.env.LOCALAPPDATA ?? homedir(), 'UnifiedQuotaChecker', 'releases');
     const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     try {
