@@ -20,8 +20,8 @@ export function demoSnapshot(now = Date.now(), accountId) {
       { ...window('plan', 'Included plan', 'Billing cycle', 44, 420), estimatedTotalTokens: 1670000 },
       { ...window('grok-bot', 'Grok Bot', 'Weekly', 0, 27), estimatedTotalTokens: 870000 },
     ], tokenUsageGroups: [
-      { label: 'Cursor plan', tokenUsage: tokens('Cursor dashboard usage events', 183643, 45513, 630192, 75000) },
-      { label: 'Grok Bot', tokenUsage: tokens('Cursor dashboard usage events', 160000, 37500, 672500, null) },
+      { label: 'Cursor plan', tokenUsage: { ...tokens('Cursor dashboard usage events', 183643, 45513, 630192, 75000), dashboardTotalTokens: 934348 } },
+      { label: 'Grok Bot', tokenUsage: { ...tokens('Cursor dashboard usage events', 160000, 37500, 672500, null), dashboardTotalTokens: 870000 } },
     ] },
     { id: 'kimi', label: 'Kimi', source: 'Kimi membership', quotas: [
       window('monthly', 'Kimi membership', 'Monthly total', 64, 330),

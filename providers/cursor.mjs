@@ -3,7 +3,9 @@ import { eventTime, historyRange } from '../src/history.mjs';
 import { count, estimateTotalTokens, iso, makeTokenUsage, number, ProviderError, quota, tokenFields } from '../src/model.mjs';
 
 const origin = 'https://cursor.com';
-const usagePage = `${origin}/dashboard?tab=usage`;
+const usagePage = `${origin}/dashboard/usage`;
+const dailyTokensPath = '/api/dashboard/get-daily-spend-by-category';
+const spendType = { included: 2, total: 3 };
 const pageSize = 1000;
 const weekMs = 7 * 86_400_000;
 
@@ -132,6 +134,40 @@ function groupHistory(histories, id, range) {
   return { rows, complete };
 }
 
+function sumDashboardTokens(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  if (!Object.keys(data).length) return 0;
+  if (!Array.isArray(data.dailySpend)) return null;
+  let tokens = 0;
+  for (const day of data.dailySpend) {
+    const total = count(day?.totalTokens);
+    if (total === null) return null;
+    tokens += total;
+  }
+  return count(tokens);
+}
+
+async function dashboardTokenTotals(get, groups, deadline) {
+  const query = async (path, body) => {
+    const timeoutMs = Math.min(5000, deadline - Date.now());
+    return timeoutMs > 0 ? get(path, body, timeoutMs) : null;
+  };
+  const me = await query('/api/unified-dashboard/get-unified-me', {}).catch(() => null);
+  const userId = count(me?.dashboard?.userId);
+  if (!userId) return new Map();
+  const results = await Promise.all(groups.map(async ({ id, product, range, estimateRange, used }) => {
+    const read = (period, type) => query(dailyTokensPath, {
+      userId, groupBy: 1, spendType: type, products: [product], periodStartMs: period.start, periodEndMs: period.end,
+    }).then(sumDashboardTokens, () => null);
+    const [total, included] = await Promise.all([
+      read(range, spendType.total),
+      estimateRange && used > 0 ? read(estimateRange, spendType.included) : null,
+    ]);
+    return [id, { total, included }];
+  }));
+  return new Map(results);
+}
+
 async function cursorTokenGroups(get, account, now, historyDeadline, summary, grok, quotas) {
   const fallback = historyRange(account, now);
   const configured = count(account.options.historyDays) === null ? null : fallback;
@@ -141,27 +177,42 @@ async function cursorTokenGroups(get, account, now, historyDeadline, summary, gr
   const week = grokReset === null ? null : currentWindow(grokReset - weekMs, grokReset, now);
   const planPercent = number(summary?.individualUsage?.plan?.totalPercentUsed);
   const groups = [
-    { id: 'plan', label: 'Cursor plan', range: configured ?? billing ?? fallback, estimateRange: billing, used: planPercent },
-    { id: 'grok-bot', label: 'Grok Bot', range: configured ?? week ?? fallback, estimateRange: week, used: number(grok?.usagePercent) },
+    { id: 'plan', product: 'cursor', label: 'Cursor plan', range: configured ?? billing ?? fallback, estimateRange: billing, used: planPercent },
+    { id: 'grok-bot', product: 'sand', label: 'Grok Bot', range: configured ?? week ?? fallback, estimateRange: week, used: number(grok?.usagePercent) },
   ];
   const starts = [...new Set(groups.flatMap(({ range, estimateRange }) => estimateRange ? [range.start, estimateRange.start] : [range.start]))].sort((a, b) => a - b);
   // Separate the older dates so a busy Grok Bot week cannot fill all pages for the billing cycle.
   const segments = starts.map((start, index) => ({ start, end: starts[index + 1] ?? now }));
-  const histories = await Promise.all(segments.map(async segment => ({ segment,
-    history: await cursorEvents(get, segment, Math.floor(20 / segments.length), historyDeadline).catch(() => null),
-  })));
+  const [histories, totals] = await Promise.all([
+    Promise.all(segments.map(async segment => ({ segment,
+      history: await cursorEvents(get, segment, Math.floor(20 / segments.length), historyDeadline).catch(() => null),
+    }))),
+    dashboardTokenTotals(get, groups, historyDeadline),
+  ]);
   const estimates = new Map();
   const tokenUsageGroups = groups.map(({ id, label, range, estimateRange, used }) => {
     const reading = groupHistory(histories, id, range);
+    const { total = null, included = null } = totals.get(id) ?? {};
     if (estimateRange && used > 0) {
-      const sample = range.start === estimateRange.start ? reading : groupHistory(histories, id, estimateRange);
-      const estimate = estimateAllowance(sample.rows, used, !sample.complete);
-      if (estimate) estimates.set(id, estimate);
+      if (included !== null) {
+        const estimatedTotalTokens = estimateTotalTokens(included, used);
+        if (estimatedTotalTokens !== null) estimates.set(id, { estimatedTotalTokens });
+      } else {
+        const sample = range.start === estimateRange.start ? reading : groupHistory(histories, id, estimateRange);
+        if (sample.complete) {
+          const estimate = estimateAllowance(sample.rows, used, false);
+          if (estimate) estimates.set(id, estimate);
+        }
+      }
     }
     const { rows, complete } = reading;
-    if (!rows.length) return { label, tokenNote: complete ? 'No token-bearing events in this period.' : 'This period’s token history is incomplete.' };
-    return { label, tokenUsage: makeTokenUsage({ scope: 'Cursor dashboard usage events', startAt: range.start, endAt: range.end,
-      rows, partial: !complete, note: complete ? undefined : 'Only the retrieved pages are included.' }) };
+    if (!rows.length && total === null) return { label, tokenNote: complete ? 'No token-bearing events in this period.' : 'This period’s token history is incomplete.' };
+    const tokenUsage = makeTokenUsage({ scope: 'Cursor dashboard usage events', startAt: range.start, endAt: range.end, rows });
+    const eventTotal = tokenFields.reduce((sum, field) => sum + (tokenUsage[field] ?? 0), 0);
+    tokenUsage.partial = !complete || (total !== null && eventTotal !== total);
+    if (total !== null) tokenUsage.dashboardTotalTokens = total;
+    if (tokenUsage.partial) tokenUsage.note = total === null ? 'Only the retrieved pages are included.' : 'The event breakdown can differ from the dashboard total.';
+    return { label, tokenUsage };
   });
   return { tokenUsageGroups, estimates };
 }

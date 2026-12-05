@@ -42,6 +42,7 @@ function display(snapshot) {
       if (tokens) {
         console.log(`  ${tokens.scope}${tokens.partial ? ' (partial)' : ''}`);
         if (tokens.startAt) console.log(`  ${new Date(tokens.startAt).toLocaleString()} through ${new Date(tokens.endAt).toLocaleString()}`);
+        if (tokens.dashboardTotalTokens != null) console.log(`  Dashboard total ${formatCount(tokens.dashboardTotalTokens)} tokens`);
         console.log(`  Input ${formatCount(tokens.input)} | Output ${formatCount(tokens.output)} | Cache read ${formatCount(tokens.cacheRead)} | Cache write ${formatCount(tokens.cacheWrite)}`);
         if (tokens.aggregateTokens !== null) console.log(`  Total ${formatCount(tokens.aggregateTokens)} tokens`);
         if (tokens.note) console.log(`  ${tokens.note}`);

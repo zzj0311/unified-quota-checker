@@ -204,7 +204,8 @@ function New-QuotaCard($Account) {
             $tokens = $group.tokenUsage
             if ($null -ne $tokens) {
                 $sourceText = $tokens.scope
-                if ($tokens.partial) { $sourceText += $dot + 'Partial' }
+                $dashboardTotal = $tokens.dashboardTotalTokens
+                if ($tokens.partial -and $null -eq $dashboardTotal) { $sourceText += $dot + 'Partial' }
                 $card.Controls.Add((New-Label $sourceText $fontSmall $secondaryText 13 $y 355 25))
                 $y += 23
                 if ($tokens.startAt -and $tokens.endAt) {
@@ -213,8 +214,14 @@ function New-QuotaCard($Account) {
                     $card.Controls.Add((New-Label "$from to $to" $fontSmall $secondaryText 13 $y 350 24))
                     $y += 31
                 }
+                if ($null -ne $dashboardTotal) {
+                    $totalText = 'Dashboard total {0:N0} tokens' -f $dashboardTotal
+                    $card.Controls.Add((New-Label $totalText $fontStrong $primaryText 13 $y 358 26))
+                    $y += 30
+                }
                 $pairs = [ordered]@{ 'Read / input' = $tokens.input; 'Write / output' = $tokens.output; 'Cache read' = $tokens.cacheRead; 'Cache write' = $tokens.cacheWrite }
                 if ($null -ne $tokens.aggregateTokens) { $pairs = [ordered]@{ 'Total tokens' = $tokens.aggregateTokens } }
+                if ($null -ne $dashboardTotal -and @($pairs.Values | Where-Object { $null -ne $_ }).Count -eq 0) { $pairs.Clear() }
                 $column = 0
                 foreach ($name in $pairs.Keys) {
                     $x = 13 + 179 * $column
