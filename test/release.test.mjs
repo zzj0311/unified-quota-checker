@@ -76,9 +76,12 @@ test('the Windows updater works when the parent has an incompatible PowerShell m
   const args = { archive, release: { version: '0.1.10', digest: sha }, repository, current, output,
     installer: fileURLToPath(new URL('../scripts/Install-PortableUpdate.ps1', import.meta.url)),
     env: { ...process.env, PSModulePath: join(root, 'nonexistent-module-dir') } };
-  const launcher = await installArchive(args);
+  const install = () => installArchive(args).catch(error => {
+    assert.fail(error.cause?.stderr?.trim() || error.cause?.message || error.message);
+  });
+  const launcher = await install();
   assert.equal(launcher, join(output, portableName('0.1.10'), 'Start-QuotaTray.vbs'));
   assert.equal(await readFile(join(output, portableName('0.1.10'), 'accounts.json'), 'utf8'), 'local account configuration');
   assert.equal(await readFile(join(output, '.quota-active-release'), 'utf8'), portableName('0.1.10'));
-  assert.equal(await installArchive(args), launcher);
+  assert.equal(await install(), launcher);
 });

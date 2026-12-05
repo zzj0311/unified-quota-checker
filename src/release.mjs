@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { access, mkdtemp, readFile, rm, rmdir } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
@@ -128,17 +128,20 @@ export async function installArchive({ archive, release, repository, current, ou
   const powershell = join(env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   // PowerShell 7 passes its own module search path to Node. The installer needs Windows PowerShell's defaults.
   const installerEnv = Object.fromEntries(Object.entries(env).filter(([key]) => key.toLowerCase() !== 'psmodulepath'));
+  installerEnv.PSModulePath = join(dirname(powershell), 'Modules');
+  const expected = resolve(output, portableName(release.version), 'Start-QuotaTray.vbs');
   try {
     const { stdout } = await exec(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File',
       installer, '-Archive', archive, '-Sha256', release.digest, '-Version', release.version, '-Repository', repository,
       '-CurrentDirectory', resolve(current), '-OutputDirectory', output],
     { encoding: 'utf8', windowsHide: true, timeout: 35_000, env: installerEnv });
-    const launcher = stdout.trim();
-    if (launcher === join(output, portableName(release.version), 'Start-QuotaTray.vbs')) return launcher;
+    const launcher = stdout.trim().replace(/^\uFEFF/, '');
+    if (isAbsolute(launcher) && resolve(launcher).toLowerCase() === expected.toLowerCase()) return expected;
+    throw new Error('The installer did not return the expected launcher path.');
   } catch (error) {
-    if (error.killed) throw new Error('Windows PowerShell timed out while extracting the verified update.');
+    if (error.killed) throw new Error('Windows PowerShell timed out while extracting the verified update.', { cause: error });
+    throw new Error('The verified download could not be extracted into a new portable folder.', { cause: error });
   }
-  throw new Error('The verified download could not be extracted into a new portable folder.');
 }
 
 async function main() {
