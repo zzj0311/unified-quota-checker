@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { access, mkdtemp, readFile, rm, rmdir } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, rmdir, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
@@ -131,13 +131,13 @@ export async function installArchive({ archive, release, repository, current, ou
   installerEnv.PSModulePath = join(dirname(powershell), 'Modules');
   const expected = resolve(output, portableName(release.version), 'Start-QuotaTray.vbs');
   try {
-    const { stdout } = await exec(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File',
+    await exec(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File',
       installer, '-Archive', archive, '-Sha256', release.digest, '-Version', release.version, '-Repository', repository,
       '-CurrentDirectory', resolve(current), '-OutputDirectory', output],
     { encoding: 'utf8', windowsHide: true, timeout: 35_000, env: installerEnv });
-    const launcher = stdout.trim().replace(/^\uFEFF/, '');
-    if (isAbsolute(launcher) && resolve(launcher).toLowerCase() === expected.toLowerCase()) return expected;
-    throw new Error('The installer did not return the expected launcher path.');
+    const marker = await readFile(join(dirname(expected), '.installed-sha256'), 'utf8');
+    if (marker !== release.digest || !(await stat(expected)).isFile()) throw new Error('The installed folder does not match the verified release.');
+    return expected;
   } catch (error) {
     if (error.killed) throw new Error('Windows PowerShell timed out while extracting the verified update.', { cause: error });
     throw new Error('The verified download could not be extracted into a new portable folder.', { cause: error });
