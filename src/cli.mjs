@@ -21,6 +21,7 @@ Options
 
 function display(snapshot) {
   if (snapshot.demo) console.log('Sample data');
+  const formatCount = value => value == null ? 'Unavailable' : value.toLocaleString();
   for (const account of snapshot.accounts) {
     console.log(`\n${account.label} [${account.status}]`);
     if (account.message) console.log(`  ${account.message}`);
@@ -30,16 +31,22 @@ function display(snapshot) {
       const reset = item.resetAt ? ` | resets ${new Date(item.resetAt).toLocaleString()}` : '';
       const expires = item.expiresAt ? ` | expires ${new Date(item.expiresAt).toLocaleString()}` : '';
       console.log(`  ${item.pool} / ${item.window}  ${percent}${absolute}${reset}${expires}`);
+      if (item.estimatedTotalTokens != null) {
+        console.log(`    Estimated total ${formatCount(item.estimatedTotalTokens)} tokens${item.estimatePartial ? ' (partial history)' : ''}`);
+      }
     }
-    const tokens = account.tokenUsage;
-    if (tokens) {
-      const number = value => value === null || value === undefined ? 'Unavailable' : value.toLocaleString();
-      console.log(`  ${tokens.scope}${tokens.partial ? ' (partial)' : ''}`);
-      if (tokens.startAt) console.log(`  ${new Date(tokens.startAt).toLocaleString()} through ${new Date(tokens.endAt).toLocaleString()}`);
-      console.log(`  Input ${number(tokens.input)} | Output ${number(tokens.output)} | Cache read ${number(tokens.cacheRead)} | Cache write ${number(tokens.cacheWrite)}`);
-      if (tokens.aggregateTokens !== null) console.log(`  Total ${number(tokens.aggregateTokens)} tokens`);
-      if (tokens.note) console.log(`  ${tokens.note}`);
-    } else if (account.tokenNote) console.log(`  ${account.tokenNote}`);
+    const groups = account.tokenUsageGroups ?? [account];
+    for (const group of groups) {
+      if (account.tokenUsageGroups) console.log(`  ${group.label}`);
+      const tokens = group.tokenUsage;
+      if (tokens) {
+        console.log(`  ${tokens.scope}${tokens.partial ? ' (partial)' : ''}`);
+        if (tokens.startAt) console.log(`  ${new Date(tokens.startAt).toLocaleString()} through ${new Date(tokens.endAt).toLocaleString()}`);
+        console.log(`  Input ${formatCount(tokens.input)} | Output ${formatCount(tokens.output)} | Cache read ${formatCount(tokens.cacheRead)} | Cache write ${formatCount(tokens.cacheWrite)}`);
+        if (tokens.aggregateTokens !== null) console.log(`  Total ${formatCount(tokens.aggregateTokens)} tokens`);
+        if (tokens.note) console.log(`  ${tokens.note}`);
+      } else if (group.tokenNote) console.log(`  ${group.tokenNote}`);
+    }
   }
 }
 

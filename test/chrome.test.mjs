@@ -76,7 +76,8 @@ test('providers read signed-in quota responses through Chrome without manual cre
             assert.equal(options.headers, undefined);
             if (path.endsWith('usage-summary')) return { billingCycleEnd: weekly, individualUsage: { plan: { totalPercentUsed: 25 } } };
             if (path.endsWith('get-sand-usage-status')) return { usagePercent: 35, includedLimitZero: false, nextResetTimestampUtc: reset };
-            return { totalUsageEventsCount: 1, usageEventsDisplay: [{ tokenUsage: { inputTokens: 12, cacheReadTokens: 3 } }] };
+            return { totalUsageEventsCount: 1, usageEventsDisplay: [{ usageEventId: 'cursor-fixture',
+              timestamp: now - 1000, tokenUsage: { inputTokens: 12, cacheReadTokens: 3 } }] };
           },
         });
       },
@@ -86,7 +87,7 @@ test('providers read signed-in quota responses through Chrome without manual cre
   assert.deepEqual(result.map(row => [row.id, row.quotas.map(q => q.remainingPercent)]), [
     ['chatgpt', [53]], ['gemini', [88]], ['cursor', [75, 65]], ['kimi', [50]],
   ]);
-  assert.equal(result.find(row => row.id === 'cursor').tokenUsage.cacheRead, 3);
+  assert.equal(result.find(row => row.id === 'cursor').tokenUsageGroups[0].tokenUsage.cacheRead, 3);
   assert.equal(result.every(row => row.canConnect), true);
   assert.equal(pages.size, 4);
   assert.equal(pages.get('chatgpt'), 'https://chatgpt.com/codex/cloud/settings/analytics#usage');

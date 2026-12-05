@@ -112,19 +112,36 @@ test('Gemini parses the XSSI envelope and account-scoped 0–1 quota windows', a
   assert.equal(result.tokenUsage, undefined);
 });
 
-test('Cursor keeps Grok weekly apart from billing and reads all four token counters', async () => {
+test('Cursor estimates separate allowances using included tokens from the matching periods', async () => {
+  const billingStart = '2026-11-20T00:00:00Z';
+  const grokStart = Date.parse(weeklyReset) - 7 * 86_400_000;
   const request = async (url, options) => {
     assert.equal(options.headers.origin, 'https://cursor.com');
-    if (url.endsWith('usage-summary')) return { billingCycleEnd: '2026-12-20T00:00:00Z',
+    if (url.endsWith('usage-summary')) return { billingCycleStart: billingStart, billingCycleEnd: '2026-12-20T00:00:00Z',
       individualUsage: { plan: { totalPercentUsed: 25, autoPercentUsed: 0.5 } } };
-    if (url.endsWith('get-sand-usage-status')) return { usagePercent: 100, includedLimitZero: false, nextResetTimestampUtc: weeklyReset };
+    if (url.endsWith('get-sand-usage-status')) return { usagePercent: 50, includedLimitZero: false, nextResetTimestampUtc: weeklyReset };
     assert.equal(options.body.page, 1);
-    return { totalUsageEventsCount: 1, usageEventsDisplay: [{ tokenUsage: { inputTokens: 14, outputTokens: 8, cacheReadTokens: 23, cacheWriteTokens: 0 } }] };
+    if (options.body.startDate === Date.parse(billingStart)) {
+      assert.equal(options.body.endDate, grokStart);
+      return { totalUsageEventsCount: 2, usageEventsDisplay: [
+        { model: 'grok-4.6', usageType: 'included', timestamp: grokStart - 1000,
+          tokenUsage: { inputTokens: 14, outputTokens: 8, cacheReadTokens: 23, cacheWriteTokens: 0 } },
+        { model: 'grok-bot-automation', usageType: 'included', timestamp: grokStart - 2000, tokenUsage: { inputTokens: 900 } },
+      ] };
+    }
+    assert.equal(options.body.startDate, grokStart);
+    return { totalUsageEventsCount: 2, usageEventsDisplay: [
+      { model: 'grok-bot-cua', usageType: 'included', timestamp: grokStart + 1000, tokenUsage: { inputTokens: 120, outputTokens: 30, cacheReadTokens: 50 } },
+      { model: 'composer', usageType: 'on-demand', timestamp: grokStart + 2000, tokenUsage: { inputTokens: 10 } },
+    ] };
   };
   const data = await cursor.collect(account('cursor', { source: 'cookie' }), { env: { QUOTA_CURSOR_COOKIE: 'demo=1' }, now, request });
-  assert.deepEqual(data.quotas.map(q => q.remainingPercent), [75, 99.5, 0]);
+  assert.deepEqual(data.quotas.map(q => [q.remainingPercent, q.estimatedTotalTokens]), [[75, 180], [99.5, undefined], [50, 400]]);
   assert.equal(Date.parse(data.quotas.at(-1).resetAt), Date.parse(weeklyReset));
-  assert.deepEqual([data.tokenUsage.input, data.tokenUsage.output, data.tokenUsage.cacheRead, data.tokenUsage.cacheWrite], [14, 8, 23, 0]);
+  const [regular, bot] = data.tokenUsageGroups.map(group => group.tokenUsage);
+  assert.deepEqual([regular.input, regular.output, regular.cacheRead, regular.cacheWrite], [24, 8, 23, 0]);
+  assert.equal(bot.input, 120);
+  assert.equal(Date.parse(bot.startAt), grokStart);
   const trial = parseGrok({ usagePercent: 60, includedLimitZero: true, hasNonZeroIncludedLimit: true, sandTrialExpiresAt: weeklyReset }, now);
   assert.equal(trial.resetAt, null);
   assert.equal(Date.parse(trial.expiresAt), Date.parse(weeklyReset));
@@ -133,22 +150,26 @@ test('Cursor keeps Grok weekly apart from billing and reads all four token count
 test('Cursor keeps token totals when a later page fails', async () => {
   let historyPages = 0;
   const request = async (url, { body, timeoutMs }) => {
-    if (url.endsWith('usage-summary')) return { individualUsage: { plan: { totalPercentUsed: 20 } } };
+    if (url.endsWith('usage-summary')) return { billingCycleStart: now - 7 * 86_400_000, billingCycleEnd: weeklyReset,
+      individualUsage: { plan: { totalPercentUsed: 20 } } };
     if (url.endsWith('get-sand-usage-status')) return {};
     assert.equal(body.page, ++historyPages);
     assert.ok(timeoutMs > 0 && timeoutMs <= 4000);
     if (historyPages === 2) throw new ProviderError('Usage request timed out.');
     return { totalUsageEventsCount: 1001, usageEventsDisplay: Array.from({ length: body.pageSize }, (_, id) => ({
-      usageEventId: String(id), tokenUsage: id === 0 ? { inputTokens: 36, cacheReadTokens: 5 } : { totalCents: 0 },
+      usageEventId: String(id), usageType: 'included', tokenUsage: id === 0 ? { inputTokens: 36, cacheReadTokens: 5 } : { totalCents: 0 },
     })) };
   };
   const result = await cursor.collect(account('cursor', { source: 'cookie' }), { env: { QUOTA_CURSOR_COOKIE: 'demo=1' }, now, request });
   assert.equal(historyPages, 2);
   assert.equal(result.quotas[0].remainingPercent, 80);
-  assert.equal(result.tokenUsage.input, 36);
-  assert.equal(result.tokenUsage.cacheRead, 5);
-  assert.equal(result.tokenUsage.cacheWrite, null);
-  assert.equal(result.tokenUsage.partial, true);
+  assert.equal(result.quotas[0].estimatedTotalTokens, 205);
+  assert.equal(result.quotas[0].estimatePartial, true);
+  const tokens = result.tokenUsageGroups[0].tokenUsage;
+  assert.equal(tokens.input, 36);
+  assert.equal(tokens.cacheRead, 5);
+  assert.equal(tokens.cacheWrite, null);
+  assert.equal(tokens.partial, true);
 });
 
 test('Kimi shows only one shared pool for a monthly-only membership', async t => {

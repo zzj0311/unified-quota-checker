@@ -1,10 +1,11 @@
 import { credential } from '../src/http.mjs';
-import { historyRange } from '../src/history.mjs';
-import { count, iso, makeTokenUsage, number, ProviderError, quota } from '../src/model.mjs';
+import { eventTime, historyRange } from '../src/history.mjs';
+import { count, iso, makeTokenUsage, number, ProviderError, quota, tokenFields } from '../src/model.mjs';
 
 const origin = 'https://cursor.com';
 const usagePage = `${origin}/dashboard?tab=usage`;
 const pageSize = 1000;
+const weekMs = 7 * 86_400_000;
 
 function remaining(value) {
   const percent = number(value);
@@ -40,6 +41,11 @@ export function parseGrok(data, now) {
   if ((!paid && !trial) || remainingPercent === null) return null;
   return quota({ id: 'grok-bot', pool: 'Grok Bot', window: paid ? 'Weekly' : 'Trial', remainingPercent,
     resetAt: paid ? resetAt : null, expiresAt: trial ? expiresAt : null, durationMinutes: paid ? 10080 : null });
+}
+
+function includedEvent(event) {
+  if (typeof event.usageType === 'string' && event.usageType) return event.usageType.toLowerCase() === 'included';
+  return typeof event.kind === 'string' && event.kind ? /^USAGE_EVENT_KIND_INCLUDED(?:_|$)/i.test(event.kind) : null;
 }
 
 export async function cursorEvents(request, range, maxPages = 20, deadline = Infinity) {
@@ -85,7 +91,10 @@ export async function cursorEvents(request, range, maxPages = 20, deadline = Inf
       const tokens = event.tokenUsage;
       const row = { input: count(tokens?.inputTokens), output: count(tokens?.outputTokens),
         cacheRead: count(tokens?.cacheReadTokens), cacheWrite: count(tokens?.cacheWriteTokens) };
-      if (Object.values(row).some(value => value !== null)) rows.push(row);
+      if (Object.values(row).some(value => value !== null)) rows.push({
+        ...row, id, at: eventTime(event.timestamp), included: includedEvent(event),
+        group: /^grok[-_ ]bot(?:[-_ ]|$)/i.test(event.model ?? '') ? 'grok-bot' : 'plan',
+      });
     }
     previousTail = tail;
     if (received === expected) return { rows, complete: true };
@@ -94,36 +103,93 @@ export async function cursorEvents(request, range, maxPages = 20, deadline = Inf
   return { rows, complete: false };
 }
 
-async function collectCursor(get, account, now, historyDeadline) {
-    const range = historyRange(account, now);
-    const [summary, grok, events] = await Promise.allSettled([
-      get('/api/usage-summary'), get('/api/dashboard/get-sand-usage-status', {}),
-      account.options.tokens === false ? Promise.resolve(null) : cursorEvents(get, range, 20, historyDeadline),
-    ]);
-    const quotas = parseCursorSummary(summary.value);
-    const grokQuota = parseGrok(grok.value, now);
-    if (grokQuota) quotas.push(grokQuota);
-    let tokenUsage = null;
-    let tokenNote = 'Cursor token history is disabled for this account.';
-    if (account.options.tokens !== false) {
-      const history = events.value;
-      if (history?.rows.length) {
-        tokenNote = undefined;
-        tokenUsage = makeTokenUsage({ scope: 'Cursor account usage events', startAt: range.start, endAt: range.end,
-          rows: history.rows, partial: !history.complete, note: history.complete ? undefined : 'Only the retrieved pages are included.' });
-      } else tokenNote = history?.complete ? 'Cursor returned no token-bearing events in this period.' : 'Cursor token history could not be loaded.';
+function currentWindow(start, reset, now) {
+  if (start === null || reset === null || start >= now || reset < now) return null;
+  return { start, end: now };
+}
+
+function estimateAllowance(rows, percentUsed, partial) {
+  if (!(percentUsed > 0 && percentUsed <= 100)) return undefined;
+  let includedTokens = 0;
+  for (const row of rows) {
+    if (row.included !== true) continue;
+    for (const field of tokenFields) includedTokens += row[field] ?? 0;
+  }
+  if (!includedTokens) return undefined;
+  const total = count(Math.round(Number((includedTokens * 100 / percentUsed).toPrecision(3))));
+  if (total === null) return undefined;
+  return { estimatedTotalTokens: total, estimatePartial: partial || rows.some(row => row.included === null) };
+}
+
+function groupHistory(histories, id, range) {
+  const applicable = histories.filter(({ segment }) => segment.start >= range.start);
+  const complete = applicable.every(({ history }) => history?.complete);
+  const seen = new Set();
+  const rows = applicable.flatMap(({ history }) => (history?.rows ?? []).filter(row => {
+    if (row.group !== id || (row.at !== null && (row.at < range.start || row.at > range.end)) || (row.id && seen.has(row.id))) return false;
+    if (row.id) seen.add(row.id);
+    return true;
+  }));
+  return { rows, complete };
+}
+
+async function cursorTokenGroups(get, account, now, historyDeadline, summary, grok, quotas) {
+  const fallback = historyRange(account, now);
+  const configured = count(account.options.historyDays) === null ? null : fallback;
+  const billing = currentWindow(eventTime(summary?.billingCycleStart), eventTime(summary?.billingCycleEnd), now);
+  const grokQuota = quotas.find(item => item.id === 'grok-bot');
+  const grokReset = eventTime(grokQuota?.resetAt);
+  const week = grokReset === null ? null : currentWindow(grokReset - weekMs, grokReset, now);
+  const planPercent = number(summary?.individualUsage?.plan?.totalPercentUsed);
+  const groups = [
+    { id: 'plan', label: 'Cursor plan', range: configured ?? billing ?? fallback, estimateRange: billing, used: planPercent },
+    { id: 'grok-bot', label: 'Grok Bot', range: configured ?? week ?? fallback, estimateRange: week, used: number(grok?.usagePercent) },
+  ];
+  const starts = [...new Set(groups.flatMap(({ range, estimateRange }) => estimateRange ? [range.start, estimateRange.start] : [range.start]))].sort((a, b) => a - b);
+  // Separate the older dates so a busy Grok Bot week cannot fill all pages for the billing cycle.
+  const segments = starts.map((start, index) => ({ start, end: starts[index + 1] ?? now }));
+  const histories = await Promise.all(segments.map(async segment => ({ segment,
+    history: await cursorEvents(get, segment, Math.floor(20 / segments.length), historyDeadline).catch(() => null),
+  })));
+  const estimates = new Map();
+  const tokenUsageGroups = groups.map(({ id, label, range, estimateRange, used }) => {
+    const reading = groupHistory(histories, id, range);
+    if (estimateRange && used > 0) {
+      const sample = range.start === estimateRange.start ? reading : groupHistory(histories, id, estimateRange);
+      const estimate = estimateAllowance(sample.rows, used, !sample.complete);
+      if (estimate) estimates.set(id, estimate);
     }
-    if (!quotas.length && !tokenUsage) throw summary.reason ?? events.reason ?? new ProviderError('Cursor returned no supported quota windows.');
-    const issues = [];
-    if (summary.status === 'rejected') issues.push('Billing-cycle quota is unavailable.');
-    if (grok.status === 'rejected') issues.push('Grok Bot quota is unavailable.');
-    return { source: 'Cursor dashboard', quotas, tokenUsage, tokenNote, message: issues.join(' ') || undefined };
+    const { rows, complete } = reading;
+    if (!rows.length) return { label, tokenNote: complete ? 'No token-bearing events in this period.' : 'This period’s token history is incomplete.' };
+    return { label, tokenUsage: makeTokenUsage({ scope: 'Cursor dashboard usage events', startAt: range.start, endAt: range.end,
+      rows, partial: !complete, note: complete ? undefined : 'Only the retrieved pages are included.' }) };
+  });
+  return { tokenUsageGroups, estimates };
+}
+
+async function collectCursor(get, account, now, historyDeadline) {
+  const [summary, grok] = await Promise.allSettled([get('/api/usage-summary'), get('/api/dashboard/get-sand-usage-status', {})]);
+  const quotas = parseCursorSummary(summary.value);
+  const grokQuota = parseGrok(grok.value, now);
+  if (grokQuota) quotas.push(grokQuota);
+  const tokensEnabled = account.options.tokens !== false;
+  const { tokenUsageGroups, estimates } = tokensEnabled
+    ? await cursorTokenGroups(get, account, now, historyDeadline, summary.value, grok.value, quotas) : {};
+  if (!quotas.length && !tokenUsageGroups?.some(group => group.tokenUsage)) {
+    throw summary.reason ?? new ProviderError('Cursor returned no supported quota windows or token events.');
+  }
+  const issues = [];
+  if (summary.status === 'rejected') issues.push('Billing-cycle quota is unavailable.');
+  if (grok.status === 'rejected') issues.push('Grok Bot quota is unavailable.');
+  return { source: 'Cursor dashboard', quotas: quotas.map(item => ({ ...item, ...estimates?.get(item.id) })),
+    tokenUsageGroups, tokenNote: tokensEnabled ? undefined : 'Cursor token history is disabled for this account.',
+    message: issues.join(' ') || undefined };
 }
 
 export default {
   apiVersion: 1, id: 'cursor', label: 'Cursor', browserEntry: () => usagePage,
   async collect(account, { env, request, now, browser, signal }) {
-    const historyDeadline = Date.now() + 13_000;
+    const historyDeadline = Date.now() + 14_000;
     const cookie = credential(account, env, 'cookieEnv', 'QUOTA_CURSOR_COOKIE');
     if (account.options.source === 'cookie') {
       if (!cookie) throw new ProviderError('Legacy cookie mode needs a configured Cursor session header.');

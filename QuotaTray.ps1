@@ -195,37 +195,44 @@ function New-QuotaCard($Account) {
         $y += 46
     }
     if ($script:tokenView) {
-        $tokens = $Account.tokenUsage
-        if ($null -ne $tokens) {
-            $sourceText = $tokens.scope
-            if ($tokens.partial) { $sourceText += $dot + 'Partial' }
-            $card.Controls.Add((New-Label $sourceText $fontSmall $secondaryText 13 $y 355 25))
-            $y += 23
-            if ($tokens.startAt -and $tokens.endAt) {
-                $from = (Get-Instant $tokens.startAt).LocalDateTime.ToString('MMM d, HH:mm')
-                $to = (Get-Instant $tokens.endAt).LocalDateTime.ToString('MMM d, HH:mm')
-                $card.Controls.Add((New-Label "$from to $to" $fontSmall $secondaryText 13 $y 350 24))
-                $y += 31
+        $groups = if ($Account.tokenUsageGroups) { @($Account.tokenUsageGroups) } else { @($Account) }
+        foreach ($group in $groups) {
+            if ($Account.tokenUsageGroups) {
+                $card.Controls.Add((New-Label $group.label $fontStrong $primaryText 13 $y 355 26))
+                $y += 28
             }
-            $pairs = [ordered]@{ 'Read / input' = $tokens.input; 'Write / output' = $tokens.output; 'Cache read' = $tokens.cacheRead; 'Cache write' = $tokens.cacheWrite }
-            if ($null -ne $tokens.aggregateTokens) { $pairs = [ordered]@{ 'Total tokens' = $tokens.aggregateTokens } }
-            $column = 0
-            foreach ($name in $pairs.Keys) {
-                $x = 13 + 179 * $column
-                $value = if ($null -eq $pairs[$name]) { $unknown } else { '{0:N0}' -f $pairs[$name] }
-                $card.Controls.Add((New-Label $name $fontSmall $secondaryText $x $y 165 21))
-                $card.Controls.Add((New-Label $value $fontNumber $primaryText $x ($y + 19) 165 27))
-                $column = 1 - $column
-                if ($column -eq 0) { $y += 53 }
+            $tokens = $group.tokenUsage
+            if ($null -ne $tokens) {
+                $sourceText = $tokens.scope
+                if ($tokens.partial) { $sourceText += $dot + 'Partial' }
+                $card.Controls.Add((New-Label $sourceText $fontSmall $secondaryText 13 $y 355 25))
+                $y += 23
+                if ($tokens.startAt -and $tokens.endAt) {
+                    $from = (Get-Instant $tokens.startAt).LocalDateTime.ToString('MMM d, HH:mm')
+                    $to = (Get-Instant $tokens.endAt).LocalDateTime.ToString('MMM d, HH:mm')
+                    $card.Controls.Add((New-Label "$from to $to" $fontSmall $secondaryText 13 $y 350 24))
+                    $y += 31
+                }
+                $pairs = [ordered]@{ 'Read / input' = $tokens.input; 'Write / output' = $tokens.output; 'Cache read' = $tokens.cacheRead; 'Cache write' = $tokens.cacheWrite }
+                if ($null -ne $tokens.aggregateTokens) { $pairs = [ordered]@{ 'Total tokens' = $tokens.aggregateTokens } }
+                $column = 0
+                foreach ($name in $pairs.Keys) {
+                    $x = 13 + 179 * $column
+                    $value = if ($null -eq $pairs[$name]) { $unknown } else { '{0:N0}' -f $pairs[$name] }
+                    $card.Controls.Add((New-Label $name $fontSmall $secondaryText $x $y 165 21))
+                    $card.Controls.Add((New-Label $value $fontNumber $primaryText $x ($y + 19) 165 27))
+                    $column = 1 - $column
+                    if ($column -eq 0) { $y += 53 }
+                }
+                if ($column -ne 0) { $y += 53 }
+                if ($tokens.note) {
+                    $card.Controls.Add((New-Label $tokens.note $fontSmall $secondaryText 13 $y 357 37))
+                    $y += 43
+                }
+            } elseif ($group.tokenNote) {
+                $card.Controls.Add((New-Label $group.tokenNote $fontSmall $secondaryText 13 $y 357 42))
+                $y += 45
             }
-            if ($column -ne 0) { $y += 53 }
-            if ($tokens.note) {
-                $card.Controls.Add((New-Label $tokens.note $fontSmall $secondaryText 13 $y 357 37))
-                $y += 43
-            }
-        } elseif ($Account.tokenNote) {
-            $card.Controls.Add((New-Label $Account.tokenNote $fontSmall $secondaryText 13 $y 357 42))
-            $y += 45
         }
     } else {
         foreach ($q in $Account.quotas) {
@@ -257,6 +264,14 @@ function New-QuotaCard($Account) {
             $script:resetLabels.Add($reset)
             $card.Controls.Add($reset)
             $y += 68
+            if ($null -ne $q.estimatedTotalTokens) {
+                $estimateText = 'Estimated total {0:N0} tokens' -f $q.estimatedTotalTokens
+                if ($q.estimatePartial) { $estimateText += $dot + 'Partial history' }
+                $estimate = New-Label $estimateText $fontSmall $secondaryText 13 ($y - 7) 358 24
+                $tooltip.SetToolTip($estimate, 'Included tokens recorded this period divided by the used fraction. The estimate depends on the mix of models and token types.')
+                $card.Controls.Add($estimate)
+                $y += 26
+            }
         }
     }
     $card.Height = [Math]::Max(58, $y + 4)

@@ -26,13 +26,14 @@ export function createChecker({ providers, accounts, env = process.env, fetcher 
         request: (url, options) => requestJson(url, { ...options, fetcher, signal }),
         browser,
       })]);
-      if (!data || !Array.isArray(data.quotas) || (!data.quotas.length && !data.tokenUsage)) {
+      if (!data || !Array.isArray(data.quotas) || (!data.quotas.length && !data.tokenUsage && !data.tokenUsageGroups?.some(group => group.tokenUsage))) {
         throw new ProviderError('The source returned no supported quota or usage data.');
       }
       const { quotaRecordedAt, ...usage } = data;
       const previous = success.get(account.id);
       const usePrevious = previous && (!data.quotas.length || (quotaRecordedAt && quotaRecordedAt < previous.checkedAt));
-      if (usePrevious) return { ...previous, status: 'stale', message: data.message, tokenUsage: data.tokenUsage ?? previous.tokenUsage };
+      if (usePrevious) return { ...previous, status: 'stale', message: data.message,
+        tokenUsage: data.tokenUsage ?? previous.tokenUsage, tokenUsageGroups: data.tokenUsageGroups ?? previous.tokenUsageGroups };
       const status = quotaRecordedAt ? 'stale' : data.quotas.length ? 'ok' : 'partial';
       const result = { ...usage, ...base, status, checkedAt: quotaRecordedAt ?? new Date(now()).toISOString() };
       if (status === 'ok') success.set(account.id, result);

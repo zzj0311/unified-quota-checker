@@ -16,8 +16,12 @@ export function demoSnapshot(now = Date.now(), accountId) {
       window('5h', 'Gemini web', '5-hour', 61, 2.8), window('weekly', 'Gemini web', 'Weekly', 91, 95),
     ], tokenNote: 'The Gemini web usage response supplies quota percentages and resets.' },
     { id: 'cursor', label: 'Cursor', source: 'Cursor dashboard', quotas: [
-      window('plan', 'Included plan', 'Billing cycle', 44, 420), window('grok-bot', 'Grok Bot', 'Weekly', 0, 27),
-    ], tokenUsage: tokens('Cursor account usage events', 183643, 45513, 630192, 75000) },
+      { ...window('plan', 'Included plan', 'Billing cycle', 44, 420), estimatedTotalTokens: 1670000 },
+      { ...window('grok-bot', 'Grok Bot', 'Weekly', 0, 27), estimatedTotalTokens: 870000 },
+    ], tokenUsageGroups: [
+      { label: 'Cursor plan', tokenUsage: tokens('Cursor dashboard usage events', 183643, 45513, 630192, 75000) },
+      { label: 'Grok Bot', tokenUsage: tokens('Cursor dashboard usage events', 160000, 37500, 672500, null) },
+    ] },
     { id: 'kimi', label: 'Kimi', source: 'Kimi membership', quotas: [
       window('monthly', 'Kimi membership', 'Monthly total', 64, 330),
     ], tokenUsage: tokens('Local Kimi Code session logs', 94816, 12063, 183606, 0) },
