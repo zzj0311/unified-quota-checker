@@ -1,0 +1,160 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { parseAntigravity } from '../providers/antigravity.mjs';
+import { codexHistoryReader, codexRecordedLimits, parseLimits } from '../providers/chatgpt.mjs';
+import cursor, { parseGrok } from '../providers/cursor.mjs';
+import gemini from '../providers/gemini.mjs';
+import kimi, { parseKimi, kimiHistoryReader } from '../providers/kimi.mjs';
+import { antigravityHistory } from '../src/antigravity-history.mjs';
+import { createChecker } from '../src/checker.mjs';
+import { ProviderError, quota } from '../src/model.mjs';
+import { codexRpc } from '../src/process.mjs';
+import { loadProviders } from '../src/registry.mjs';
+
+const start = Date.parse('2026-12-01T00:00:00Z');
+const now = start + 1000;
+const sessionReset = '2026-12-01T04:00:00Z';
+const weeklyReset = '2026-12-04T23:00:00Z';
+const account = (id, options = {}) => ({ id, provider: id, label: id, options });
+
+async function temporary(t) {
+  const root = await mkdtemp(join(tmpdir(), 'quota-check-test-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  return root;
+}
+
+test('Codex RPC negotiates stdio, prioritizes the multi-bucket response and keeps a missing counter unknown', async t => {
+  const root = await temporary(t);
+  const program = join(root, 'fake-codex.mjs');
+  const limits = { rateLimits: { limitId: 'codex', primary: { usedPercent: 99 } }, rateLimitsByLimitId: {
+    codex: { primary: { usedPercent: 22, windowDurationMins: 300, resetsAt: Date.parse(sessionReset) / 1000 } },
+    feature: { limitName: 'Extra feature', secondary: { usedPercent: 100, windowDurationMins: 10080, resetsAt: Date.parse(weeklyReset) / 1000 } },
+  } };
+  await writeFile(program, `import {createInterface} from 'node:readline';
+    let initialized = false;
+    for await (const line of createInterface({input:process.stdin})) {
+      const {id,method} = JSON.parse(line);
+      if (method === 'initialized') { initialized = true; continue; }
+      const result = method === 'initialize' ? {} : initialized && method === 'account/rateLimits/read' ? ${JSON.stringify(limits)} : {summary:{lifetimeTokens:0}};
+      console.log(JSON.stringify({id,result}));
+    }`);
+  const res = await codexRpc(process.execPath, {}, AbortSignal.timeout(5000), [program]);
+  assert.equal(res.activity.summary.lifetimeTokens, 0);
+  assert.deepEqual(parseLimits(res.limits).map(row => [row.pool, row.remainingPercent]), [['Codex', 78], ['Extra feature', 0]]);
+  const read = codexHistoryReader();
+  const record = { type: 'event_msg', timestamp: new Date(start).toISOString(), payload: { type: 'token_count',
+    info: { total_token_usage: { input_tokens: 27, cached_input_tokens: 17, output_tokens: 4 } },
+    rate_limits: { primary: { used_percent: 99, resets_at: Date.parse(sessionReset) / 1000, window_minutes: 300 } },
+  } };
+  assert.deepEqual(read(record), { timestamp: start, input: 10, output: 4, cacheRead: 17, cacheWrite: null });
+  assert.equal(read(record), null);
+  assert.equal(codexRecordedLimits(record, now).quotas[0].remainingPercent, 1);
+});
+
+test('Antigravity keeps the model groups and per-bucket resets distinct', () => {
+  const report = { status: 'SUCCESS', command: { name: 'usage', data: { groups: [
+    { name: 'Gemini Models', buckets: [{ id: 'gemini-5h', remaining_fraction: 0, reset_time: sessionReset }] },
+    { name: 'Claude and GPT models', buckets: [{ id: '3p-weekly', remaining_fraction: 0.75, reset_time: weeklyReset }] },
+  ] } } };
+  const rows = parseAntigravity(report);
+  assert.deepEqual(rows.map(item => [item.id, item.remainingPercent, item.durationMinutes, Date.parse(item.resetAt)]), [
+    ['gemini-5h', 0, 300, Date.parse(sessionReset)], ['3p-weekly', 75, 10080, Date.parse(weeklyReset)],
+  ]);
+});
+
+test('Antigravity SQLite history decodes token counts and deduplicates response IDs', async t => {
+  const root = await temporary(t);
+  const db = new DatabaseSync(join(root, 'fixture.db'));
+  db.exec('CREATE TABLE gen_metadata (idx INTEGER, data BLOB)');
+  const usage = Buffer.from([16, 41, 24, 12, 32, 3, 40, 23, 90, 1, 114]);
+  const model = Buffer.concat([Buffer.from([34, usage.length]), usage]);
+  const row = Buffer.concat([Buffer.from([10, model.length]), model]);
+  const statement = db.prepare('INSERT INTO gen_metadata VALUES (?, ?)');
+  statement.run(0, row);
+  statement.run(1, row);
+  db.close();
+  const history = await antigravityHistory({ roots: [root], range: { start: Date.now() - 60_000, end: Date.now() + 1000 }, signal: AbortSignal.timeout(2000) });
+  assert.deepEqual([history.input, history.output, history.cacheRead, history.cacheWrite], [41, 12, 23, 3]);
+  assert.equal(history.partial, true);
+});
+
+test('Gemini parses the XSSI envelope and account-scoped 0–1 quota windows', async () => {
+  const entry = { data: { viewer: { rpcs: { getUsageInfo: { pools: [
+    { poolType: 'GXU_FIVE_HOURLY', percentageUsed: 0.02, gxu: { windowRefreshesAt: sessionReset } },
+    { poolType: 'GXU_WEEKLY', percentageUsed: 0, gxu: { windowRefreshesAt: weeklyReset } },
+  ] } } } } };
+  const check = createChecker({ providers: new Map([['gemini', gemini]]), accounts: [account('gemini', { authUser: 1 })],
+    now: () => now, env: { QUOTA_GEMINI_COOKIE: 'demo=1' }, fetcher: async (url, options) => {
+      assert.equal(url.origin, 'https://gemini.google.com');
+      assert.match(url.pathname, /^\/u\/1\//);
+      assert.equal(options.headers.cookie, 'demo=1');
+      assert.equal(options.redirect, 'error');
+      return new Response(")]}'\n" + JSON.stringify([entry]));
+    },
+  });
+  const [result] = (await check()).accounts;
+  assert.deepEqual(result.quotas.map(row => row.remainingPercent), [98, 100]);
+  assert.equal(result.tokenUsage, undefined);
+});
+
+test('Cursor keeps Grok weekly apart from billing and reads all four token counters', async () => {
+  const request = async (url, options) => {
+    assert.equal(options.headers.origin, 'https://cursor.com');
+    if (url.endsWith('usage-summary')) return { billingCycleEnd: '2026-12-20T00:00:00Z',
+      individualUsage: { plan: { totalPercentUsed: 25, autoPercentUsed: 0.5 } } };
+    if (url.endsWith('get-sand-usage-status')) return { usagePercent: 100, includedLimitZero: false, nextResetTimestampUtc: weeklyReset };
+    assert.equal(options.body.page, 1);
+    return { totalUsageEventsCount: 1, usageEventsDisplay: [{ tokenUsage: { inputTokens: 14, outputTokens: 8, cacheReadTokens: 23, cacheWriteTokens: 0 } }] };
+  };
+  const data = await cursor.collect(account('cursor'), { env: { QUOTA_CURSOR_COOKIE: 'demo=1' }, now, request });
+  assert.deepEqual(data.quotas.map(q => q.remainingPercent), [75, 99.5, 0]);
+  assert.equal(Date.parse(data.quotas.at(-1).resetAt), Date.parse(weeklyReset));
+  assert.deepEqual([data.tokenUsage.input, data.tokenUsage.output, data.tokenUsage.cacheRead, data.tokenUsage.cacheWrite], [14, 8, 23, 0]);
+  const trial = parseGrok({ usagePercent: 60, includedLimitZero: true, hasNonZeroIncludedLimit: true, sandTrialExpiresAt: weeklyReset }, now);
+  assert.equal(trial.resetAt, null);
+  assert.equal(Date.parse(trial.expiresAt), Date.parse(weeklyReset));
+});
+
+test('Kimi shows only one shared pool for a monthly-only membership', async t => {
+  const root = await temporary(t);
+  const raw = { usages: { limit_month_total: { used_ratio: 0.4, reset_time: weeklyReset }, limit_month_code: { used_ratio: 0.1 } } };
+  const quotas = parseKimi(raw);
+  assert.deepEqual(quotas.map(row => [row.id, row.remainingPercent]), [['monthly', 60]]);
+  const result = await kimi.collect(account('kimi', { region: 'international', source: 'web', historyHome: root }), {
+    env: { QUOTA_KIMI_WEB_TOKEN: 'example' }, now, signal: AbortSignal.timeout(2000),
+    request: async (url, options) => {
+      assert.equal(options.headers.authorization, 'Bearer example');
+      assert.equal(new URL(url).host, 'www.kimi.ai');
+      if (url.endsWith('GetSubscriptionStats')) return { subscriptionBalance: { amountUsedRatio: 0.4, kimiCodeUsedRatio: 0.1, expireTime: weeklyReset } };
+      return { usages: [] };
+    },
+  });
+  assert.deepEqual(result.quotas.map(row => row.id), ['monthly']);
+  assert.deepEqual(kimiHistoryReader()({ type: 'usage.record', usageScope: 'turn', time: start,
+    usage: { inputOther: 9, output: 4, inputCacheRead: 0, inputCacheCreation: 0 } }),
+  { timestamp: start, input: 9, output: 4, cacheRead: 0, cacheWrite: 0 });
+});
+
+test('Extensions load without core changes and a failed refresh caches the prior successful reading', async t => {
+  const root = await temporary(t);
+  await writeFile(join(root, 'extra.mjs'), `export default {apiVersion:1,id:'extra',label:'Extra',async collect() {return {quotas:[]}}};`);
+  const providers = await loadProviders(root);
+  assert.ok(providers.has('extra'));
+  let reads = 0;
+  providers.get('extra').collect = async () => {
+    if (reads++) throw new ProviderError('Offline');
+    return { source: 'Demo', quotas: [quota({ id: 'weekly', pool: 'Plan', window: 'Weekly', remainingPercent: 80 })] };
+  };
+  const check = createChecker({ providers, accounts: [account('extra')] });
+  const [first, simultaneous] = await Promise.all([check(), check()]);
+  assert.equal(first.accounts[0], simultaneous.accounts[0]);
+  const last = (await check({ force: true })).accounts[0];
+  assert.equal(last.status, 'stale');
+  assert.equal(last.checkedAt, first.accounts[0].checkedAt);
+  assert.equal(last.quotas[0].remainingPercent, 80);
+  assert.equal(reads, 2);
+});

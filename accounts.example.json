@@ -1,0 +1,9 @@
+{
+  "accounts": [
+    { "id": "chatgpt", "provider": "chatgpt", "label": "Codex" },
+    { "id": "antigravity", "provider": "antigravity", "label": "Antigravity" },
+    { "id": "gemini", "provider": "gemini", "label": "Gemini web" },
+    { "id": "cursor", "provider": "cursor", "label": "Cursor" },
+    { "id": "kimi", "provider": "kimi", "label": "Kimi", "options": { "region": "china" } }
+  ]
+}

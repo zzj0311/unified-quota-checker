@@ -1,0 +1,55 @@
+name: Windows CI and release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-package:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.3'
+          architecture: x64
+          package-manager-cache: false
+      - name: Run provider and updater tests
+        run: node --test
+      - name: Build and verify portable Windows package
+        shell: pwsh
+        run: ./scripts/Build-Portable.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'quota-dist') -Repository $env:GITHUB_REPOSITORY -Verify
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-x64-portable
+          path: |
+            ${{ runner.temp }}/quota-dist/*.zip
+            ${{ runner.temp }}/quota-dist/*.zip.sha256
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test-and-package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-x64-portable
+          path: release
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: gh release create "$RELEASE_TAG" release/*.zip release/*.zip.sha256 --verify-tag --generate-notes --title "$RELEASE_TAG"

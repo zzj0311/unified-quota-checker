@@ -1,0 +1,137 @@
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createWriteStream } from 'node:fs';
+import { access, mkdtemp, readFile, rm, rmdir } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
+const root = fileURLToPath(new URL('../', import.meta.url));
+const versionPattern = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
+const repositoryPattern = /^[a-z\d-]+\/[a-z\d_.-]+$/i;
+const assetHosts = new Set(['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
+const zipLimit = 220 * 1024 * 1024;
+
+export function compareVersions(left, right) {
+  if (!versionPattern.test(left) || !versionPattern.test(right)) throw new Error('Invalid release version.');
+  const versions = [left, right].map(version => version.split('.').map(Number));
+  for (let index = 0; index < 3; index++) {
+    const difference = versions[0][index] - versions[1][index];
+    if (difference) return Math.sign(difference);
+  }
+  return 0;
+}
+
+export function portableName(version) {
+  return `unified-quota-checker-v${version}-windows-x64`;
+}
+
+export function selectRelease(data, version, repository) {
+  if (!repositoryPattern.test(repository) || !versionPattern.test(version)) throw new Error('Invalid app release configuration.');
+  if (data?.draft !== false || data.prerelease !== false || !/^v/.test(data.tag_name ?? '')) throw new Error('GitHub returned an invalid stable release.');
+  const candidate = data.tag_name.slice(1);
+  if (compareVersions(candidate, version) <= 0) return null;
+  const name = `${portableName(candidate)}.zip`;
+  const asset = Array.isArray(data.assets) && data.assets.find(item => item.name === name && item.state === 'uploaded');
+  const url = `https://github.com/${repository}/releases/download/v${candidate}/${name}`;
+  const digest = /^sha256:([a-f0-9]{64})$/i.exec(asset?.digest ?? '')?.[1]?.toLowerCase();
+  if (asset?.browser_download_url !== url || !digest || !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > zipLimit) {
+    throw new Error('GitHub release is missing a verified Windows x64 archive.');
+  }
+  return { version: candidate, url, digest, size: asset.size };
+}
+
+export async function downloadRelease(release, destination, { fetcher = fetch, signal = AbortSignal.timeout(180_000) } = {}) {
+  let url = new URL(release.url);
+  let response;
+  for (let redirects = 0; redirects <= 3; redirects++) {
+    if (url.protocol !== 'https:' || url.port || url.username || url.password || !assetHosts.has(url.hostname)) {
+      throw new Error('GitHub redirected the update to an unexpected host.');
+    }
+    response = await fetcher(url, { redirect: 'manual', signal });
+    if (response.status < 300 || response.status >= 400) break;
+    const target = response.headers.get('location');
+    await response.body?.cancel().catch(() => {});
+    if (!target) throw new Error('GitHub returned an invalid redirect.');
+    url = new URL(target, url);
+  }
+  if (!response?.ok || !response.body) throw new Error('GitHub did not return the portable archive.');
+  const hash = createHash('sha256');
+  let total = 0;
+  const verify = new Transform({
+    transform(chunk, _encoding, callback) {
+      total += chunk.length;
+      if (total > release.size || total > zipLimit) return callback(new Error('The update exceeds the size reported by GitHub.'));
+      hash.update(chunk);
+      callback(null, chunk);
+    },
+  });
+  try {
+    await pipeline(Readable.fromWeb(response.body), verify, createWriteStream(destination, { flags: 'wx' }), { signal });
+    if (total !== release.size || hash.digest('hex') !== release.digest) throw new Error('The download failed its GitHub SHA-256 verification.');
+  } catch (error) {
+    if (error.code !== 'EEXIST') await rm(destination, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+async function fetchRelease(version, repository) {
+  if (!repositoryPattern.test(repository)) throw new Error('Invalid GitHub repository configuration.');
+  const response = await fetch(`https://api.github.com/repos/${repository}/releases/latest`, {
+    headers: { accept: 'application/vnd.github+json', 'user-agent': 'unified-quota-checker' },
+    redirect: 'error', signal: AbortSignal.timeout(9000),
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`GitHub update check returned HTTP ${response.status}.`);
+  return selectRelease(await response.json(), version, repository);
+}
+
+async function main() {
+  const [command, expectedVersion] = process.argv.slice(2);
+  if (!['check', 'install'].includes(command)) throw new Error('Use check or install.');
+  const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+  let repository = /^https:\/\/github\.com\/([\w-]+\/[\w.-]+)\.git$/.exec(pkg.repository?.url ?? '')?.[1];
+  let portable = false;
+  try {
+    const manifest = JSON.parse(await readFile(join(root, 'portable-release.json'), 'utf8'));
+    if (manifest.version !== pkg.version || manifest.platform !== 'windows-x64') throw new Error('Invalid portable release configuration.');
+    repository = manifest.repository;
+    portable = true;
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const release = await fetchRelease(pkg.version, repository);
+  if (command === 'check') return { current: pkg.version, available: release?.version ?? null };
+  if (!release || release.version !== expectedVersion) throw new Error('The available release changed. Check for updates again.');
+  const directory = await mkdtemp(join(tmpdir(), 'quota-release-'));
+  const archive = join(directory, 'release.zip');
+  try {
+    await downloadRelease(release, archive);
+    const localBuild = 'G:\\build\\unifiedQuotaChecker';
+    const hasLocalBuild = await access(localBuild).then(() => true, () => false);
+    const output = portable && basename(root) === portableName(pkg.version)
+      ? dirname(root) : hasLocalBuild ? localBuild : join(process.env.LOCALAPPDATA ?? homedir(), 'UnifiedQuotaChecker', 'releases');
+    const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    try {
+      const { stdout } = await exec(powershell, ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'RemoteSigned', '-File',
+        join(root, 'scripts', 'Install-PortableUpdate.ps1'), '-Archive', archive, '-Sha256', release.digest,
+        '-Version', release.version, '-Repository', repository, '-CurrentDirectory', root, '-OutputDirectory', output],
+      { encoding: 'utf8', windowsHide: true, timeout: 90_000 });
+      const launcher = stdout.trim();
+      if (launcher !== join(output, portableName(release.version), 'Start-QuotaTray.vbs')) throw new Error('The update returned an unexpected launcher path.');
+      return { installed: release.version, launcher };
+    } catch { throw new Error('The verified download could not be extracted into a new portable folder.'); }
+  } finally {
+    await rm(archive, { force: true }).catch(() => {});
+    await rmdir(directory).catch(() => {});
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === process.argv[1].toLowerCase()) {
+  main().then(result => console.log(JSON.stringify(result)), error => {
+    console.log(JSON.stringify({ error: error?.message ?? 'The GitHub update failed.' }));
+    process.exitCode = 1;
+  });
+}
