@@ -1,14 +1,16 @@
 import { ProviderError } from './model.mjs';
 import { requestJson } from './http.mjs';
+import { chromeBatch } from './chrome.mjs';
 
-export function createChecker({ providers, accounts, env = process.env, fetcher = fetch, now = Date.now, ttlMs = 60_000 }) {
+export function createChecker({ providers, accounts, env = process.env, fetcher = fetch, now = Date.now, ttlMs = 60_000, openChromeBatch = chromeBatch }) {
   const success = new Map();
   const cache = new Map();
   const inflight = new Map();
 
-  async function collect(account, timestamp) {
+  async function collect(account, timestamp, browser) {
     const provider = providers.get(account.provider);
-    const base = { id: account.id, provider: provider.id, label: account.label };
+    const base = { id: account.id, provider: provider.id, label: account.label,
+      canConnect: typeof provider.browserEntry === 'function' && Boolean(provider.browserEntry(account)) && !['cli', 'cookie'].includes(account.options.source) };
     const controller = new AbortController();
     const { signal } = controller;
     let timeout;
@@ -22,6 +24,7 @@ export function createChecker({ providers, accounts, env = process.env, fetcher 
       const data = await Promise.race([deadline, provider.collect(account, {
         env, now: timestamp, signal,
         request: (url, options) => requestJson(url, { ...options, fetcher, signal }),
+        browser,
       })]);
       if (!data || !Array.isArray(data.quotas) || (!data.quotas.length && !data.tokenUsage)) {
         throw new ProviderError('The source returned no supported quota or usage data.');
@@ -42,12 +45,12 @@ export function createChecker({ providers, accounts, env = process.env, fetcher 
     } finally { clearTimeout(timeout); }
   }
 
-  async function get(account, force) {
+  async function get(account, force, browser) {
     const timestamp = now();
     if (inflight.has(account.id)) return inflight.get(account.id);
     const cached = cache.get(account.id);
     if (!force && cached && timestamp < cached.expires) return cached.result;
-    const pending = collect(account, timestamp);
+    const pending = collect(account, timestamp, browser);
     inflight.set(account.id, pending);
     try {
       const result = await pending;
@@ -59,6 +62,11 @@ export function createChecker({ providers, accounts, env = process.env, fetcher 
   return async ({ accountId, force = false } = {}) => {
     const selected = accountId ? accounts.filter(account => account.id === accountId) : accounts;
     if (!selected.length) throw new ProviderError('Unknown account ID.');
-    return { accounts: await Promise.all(selected.map(account => get(account, force))), generatedAt: new Date(now()).toISOString() };
+    const windowed = await Promise.all(selected.map(account => providers.get(account.provider).browserWindow?.(account, env)));
+    const windowedAccounts = selected.filter((_, index) => windowed[index]);
+    const chrome = openChromeBatch(env, { windowedAccounts });
+    try {
+      return { accounts: await Promise.all(selected.map(account => get(account, force, chrome))), generatedAt: new Date(now()).toISOString() };
+    } finally { await chrome.close(); }
   };
 }

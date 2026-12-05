@@ -3,6 +3,7 @@ import { historyRange } from '../src/history.mjs';
 import { count, iso, makeTokenUsage, number, ProviderError, quota } from '../src/model.mjs';
 
 const origin = 'https://cursor.com';
+const usagePage = `${origin}/dashboard?tab=usage`;
 const pageSize = 1000;
 
 function remaining(value) {
@@ -78,14 +79,7 @@ export async function cursorEvents(request, range, maxPages = 20) {
   return { rows, complete: false };
 }
 
-export default {
-  apiVersion: 1, id: 'cursor', label: 'Cursor',
-  async collect(account, { env, request, now }) {
-    const cookie = credential(account, env, 'cookieEnv', 'QUOTA_CURSOR_COOKIE');
-    if (!cookie) throw new ProviderError('Set QUOTA_CURSOR_COOKIE from your signed-in Cursor dashboard.');
-    const get = (path, body) => request(`${origin}${path}`, {
-      method: body === undefined ? 'GET' : 'POST', body, headers: { cookie, origin, referer: `${origin}/dashboard` },
-    });
+async function collectCursor(get, account, now) {
     const range = historyRange(account, now);
     const [summary, grok, events] = await Promise.allSettled([
       get('/api/usage-summary'), get('/api/dashboard/get-sand-usage-status', {}),
@@ -108,5 +102,21 @@ export default {
     if (summary.status === 'rejected') issues.push('Billing-cycle quota is unavailable.');
     if (grok.status === 'rejected') issues.push('Grok Bot quota is unavailable.');
     return { source: 'Cursor dashboard', quotas, tokenUsage, tokenNote, message: issues.join(' ') || undefined };
+}
+
+export default {
+  apiVersion: 1, id: 'cursor', label: 'Cursor', browserEntry: () => usagePage,
+  async collect(account, { env, request, now, browser, signal }) {
+    const cookie = credential(account, env, 'cookieEnv', 'QUOTA_CURSOR_COOKIE');
+    if (account.options.source === 'cookie') {
+      if (!cookie) throw new ProviderError('Legacy cookie mode needs a configured Cursor session header.');
+      const get = (path, body) => request(`${origin}${path}`, {
+        method: body === undefined ? 'GET' : 'POST', body, headers: { cookie, origin, referer: `${origin}/dashboard` },
+      });
+      return collectCursor(get, account, now);
+    }
+    return browser.withPage(account, usagePage, page => collectCursor(
+      (path, body) => page.request(path, { method: body === undefined ? 'GET' : 'POST', body }), account, now,
+    ), signal);
   },
 };

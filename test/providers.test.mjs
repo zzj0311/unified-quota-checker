@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { parseAntigravity } from '../providers/antigravity.mjs';
+import { parseAntigravity, parseDesktopAntigravity } from '../providers/antigravity.mjs';
 import { codexHistoryReader, codexRecordedLimits, parseLimits } from '../providers/chatgpt.mjs';
 import cursor, { parseGrok } from '../providers/cursor.mjs';
 import gemini from '../providers/gemini.mjs';
@@ -64,6 +64,17 @@ test('Antigravity keeps the model groups and per-bucket resets distinct', () => 
   assert.deepEqual(rows.map(item => [item.id, item.remainingPercent, item.durationMinutes, Date.parse(item.resetAt)]), [
     ['gemini-5h', 0, 300, Date.parse(sessionReset)], ['3p-weekly', 75, 10080, Date.parse(weeklyReset)],
   ]);
+  const desktop = parseDesktopAntigravity({ response: { groups: [
+    { displayName: 'Gemini Models', buckets: [
+      { bucketId: 'gemini-weekly', remaining: { remainingFraction: 0, resetTime: weeklyReset } },
+    ] },
+    { displayName: 'Claude and GPT models', buckets: [
+      { bucketId: '3p-5h', window: '5h', remainingFraction: 0.5, resetTime: sessionReset },
+    ] },
+  ] } });
+  assert.deepEqual(desktop.map(item => [item.pool, item.remainingPercent, item.durationMinutes, Date.parse(item.resetAt)]), [
+    ['Gemini Models', 0, 10080, Date.parse(weeklyReset)], ['Claude and GPT models', 50, 300, Date.parse(sessionReset)],
+  ]);
 });
 
 test('Antigravity SQLite history decodes token counts and deduplicates response IDs', async t => {
@@ -87,7 +98,7 @@ test('Gemini parses the XSSI envelope and account-scoped 0–1 quota windows', a
     { poolType: 'GXU_FIVE_HOURLY', percentageUsed: 0.02, gxu: { windowRefreshesAt: sessionReset } },
     { poolType: 'GXU_WEEKLY', percentageUsed: 0, gxu: { windowRefreshesAt: weeklyReset } },
   ] } } } } };
-  const check = createChecker({ providers: new Map([['gemini', gemini]]), accounts: [account('gemini', { authUser: 1 })],
+  const check = createChecker({ providers: new Map([['gemini', gemini]]), accounts: [account('gemini', { authUser: 1, source: 'cookie' })],
     now: () => now, env: { QUOTA_GEMINI_COOKIE: 'demo=1' }, fetcher: async (url, options) => {
       assert.equal(url.origin, 'https://gemini.google.com');
       assert.match(url.pathname, /^\/u\/1\//);
@@ -110,7 +121,7 @@ test('Cursor keeps Grok weekly apart from billing and reads all four token count
     assert.equal(options.body.page, 1);
     return { totalUsageEventsCount: 1, usageEventsDisplay: [{ tokenUsage: { inputTokens: 14, outputTokens: 8, cacheReadTokens: 23, cacheWriteTokens: 0 } }] };
   };
-  const data = await cursor.collect(account('cursor'), { env: { QUOTA_CURSOR_COOKIE: 'demo=1' }, now, request });
+  const data = await cursor.collect(account('cursor', { source: 'cookie' }), { env: { QUOTA_CURSOR_COOKIE: 'demo=1' }, now, request });
   assert.deepEqual(data.quotas.map(q => q.remainingPercent), [75, 99.5, 0]);
   assert.equal(Date.parse(data.quotas.at(-1).resetAt), Date.parse(weeklyReset));
   assert.deepEqual([data.tokenUsage.input, data.tokenUsage.output, data.tokenUsage.cacheRead, data.tokenUsage.cacheWrite], [14, 8, 23, 0]);

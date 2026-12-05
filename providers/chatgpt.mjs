@@ -1,8 +1,23 @@
+import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { count, makeTokenUsage, ProviderError, quota, usedToRemaining, windowLabel } from '../src/model.mjs';
 import { childEnvironment, codexRpc } from '../src/process.mjs';
 import { eventTime, historyRange, readHistory } from '../src/history.mjs';
+
+const usagePage = 'https://chatgpt.com/codex/cloud/settings/analytics#usage';
+const usageResponse = '/backend-api/wham/usage';
+const usageEndpoint = new URL(usageResponse, usagePage).href;
+const chromeSource = 'Codex usage page in Chrome';
+const authSource = 'Codex sign-in';
+
+function codexHome(account, env) {
+  return resolve(account.options.home ?? env.CODEX_HOME ?? join(homedir(), '.codex'));
+}
+
+function usesAuthFile(account) {
+  return account.options.source === 'auth' || (!account.options.source && account.id === 'chatgpt');
+}
 
 export function parseLimits(data) {
   const pools = new Map(Object.entries(data?.rateLimitsByLimitId ?? {}).filter(([, value]) => value && typeof value === 'object'));
@@ -22,6 +37,73 @@ export function parseLimits(data) {
       durationMinutes, resetAt: entry.resetsAt, remainingPercent,
     })];
   }));
+}
+
+export function parseWebCodex(data) {
+  if (!data || typeof data !== 'object') return [];
+  const translate = (item, ids) => {
+    if (!item) return null;
+    const convert = window => window && ({
+      usedPercent: window.used_percent,
+      windowDurationMins: count(window.limit_window_seconds) === null ? null : Math.round(Number(window.limit_window_seconds) / 60),
+      resetsAt: window.reset_at,
+    });
+    return { ...ids, primary: convert(item.primary_window), secondary: convert(item.secondary_window) };
+  };
+  const extras = Array.isArray(data.additional_rate_limits) ? data.additional_rate_limits : [];
+  const rateLimitsByLimitId = Object.fromEntries(extras.flatMap((item, index) => {
+    const id = item?.metered_feature ?? item?.limit_id ?? `codex-feature-${index}`;
+    const mapped = translate(item?.rate_limit, { limitName: item?.limit_name, limitId: id });
+    return mapped ? [[id, mapped]] : [];
+  }));
+  return parseLimits({ rateLimits: translate(data.rate_limit, { limitId: 'codex' }), rateLimitsByLimitId });
+}
+
+async function browserLimits(account, browser, signal) {
+  return browser.withPage(account, usagePage, async page => {
+    const quotas = parseWebCodex(await page.response(usageResponse, 8000));
+    if (quotas.length) return quotas;
+    const { status, httpStatus } = await page.status();
+    if (status === 'signed-out') throw new ProviderError('Sign in to ChatGPT using Connect with Chrome in the tray.');
+    if (status === 'verification') throw new ProviderError('Open Connect with Chrome and complete ChatGPT’s browser verification, then close that window and refresh.');
+    if (status === 'redirected') throw new ProviderError('Chrome was redirected away from the Codex usage page.');
+    if (httpStatus >= 400) throw new ProviderError(`The Codex Usage page returned HTTP ${httpStatus} in Chrome. Use Connect with Chrome to check whether the Usage tab opens.`);
+    throw new ProviderError('The Codex usage page opened in Chrome but did not return subscription limits.');
+  }, signal, [usageResponse]);
+}
+
+async function authHeaders(home, signal) {
+  let auth;
+  try { auth = JSON.parse((await readFile(join(home, 'auth.json'), { encoding: 'utf8', signal })).replace(/^\uFEFF/, '')); }
+  catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw new ProviderError('Could not read the existing Codex sign-in file.');
+  }
+  const { access_token: token, account_id: account } = auth?.tokens ?? {};
+  if (typeof token !== 'string' || !/^[A-Za-z0-9._~+/=-]{1,16384}$/.test(token)) return null;
+  if (account != null && account !== '' && (typeof account !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(account))) return null;
+  return { authorization: `Bearer ${token}`, ...(account && { 'chatgpt-account-id': account }) };
+}
+
+async function liveLimits(account, home, { browser, request, signal }) {
+  const source = account.options.source;
+  if (usesAuthFile(account)) {
+    const headers = await authHeaders(home, signal);
+    if (headers) {
+      let data;
+      try { data = await request(usageEndpoint, { headers }); }
+      catch (error) {
+        if (/HTTP 401\b/.test(error.message)) throw new ProviderError('ChatGPT rejected the saved sign-in. Open Codex to renew it.');
+        if (/HTTP 403\b/.test(error.message)) throw new ProviderError('ChatGPT refused the saved Codex sign-in (HTTP 403).');
+        throw error;
+      }
+      const quotas = parseWebCodex(data);
+      if (!quotas.length) throw new ProviderError('The Codex sign-in returned no supported subscription limits.');
+      return { quotas, source: authSource };
+    }
+    if (source === 'auth') throw new ProviderError('No ChatGPT sign-in was found in the configured Codex auth.json.');
+  }
+  return { quotas: await browserLimits(account, browser, signal), source: chromeSource };
 }
 
 export function codexHistoryReader() {
@@ -64,13 +146,21 @@ export function codexRecordedLimits(event, now) {
 
 export default {
   apiVersion: 1, id: 'chatgpt', label: 'Codex',
-  async collect(account, { env, now, signal }) {
-    const home = resolve(account.options.home ?? env.CODEX_HOME ?? join(homedir(), '.codex'));
-    const executable = account.options.executable ?? env.QUOTA_CODEX_EXE ?? env.QUOTA_BUNDLED_CODEX_EXE ?? 'codex';
+  browserEntry: account => ['auth', 'cli'].includes(account.options.source) ? null : usagePage,
+  async browserWindow(account, env) {
+    if (['auth', 'cli'].includes(account.options.source)) return false;
+    if (!usesAuthFile(account)) return true;
+    return await authHeaders(codexHome(account, env)).then(headers => !headers, () => false);
+  },
+  async collect(account, { env, now, signal, browser, request }) {
+    const home = codexHome(account, env);
+    const executable = account.options.executable ?? env.QUOTA_CODEX_EXE ?? 'codex';
     const range = historyRange(account, now);
     let recorded;
+    const cli = account.options.source === 'cli';
     const [rpc, usage] = await Promise.allSettled([
-      codexRpc(executable, { env: childEnvironment(env, { CODEX_HOME: home }) }, AbortSignal.any([signal, AbortSignal.timeout(12_000)])),
+      cli ? codexRpc(executable, { env: childEnvironment(env, { CODEX_HOME: home }) }, AbortSignal.any([signal, AbortSignal.timeout(12_000)]))
+        : liveLimits(account, home, { browser, request, signal }),
       readHistory({ roots: ['sessions', 'archived_sessions'].map(dir => join(home, dir)), matches: file => /[/\\]rollout-.*\.jsonl$/i.test(file),
         makeReader: codexHistoryReader, range, scope: 'Local Codex session logs', signal: AbortSignal.any([signal, AbortSignal.timeout(4_000)]),
         inspect(event) {
@@ -78,17 +168,17 @@ export default {
           if (snapshot && (!recorded || recorded.timestamp < snapshot.timestamp)) recorded = snapshot;
         } }),
     ]);
-    const quotas = rpc.status === 'fulfilled' ? parseLimits(rpc.value.limits) : [];
+    const quotas = rpc.status === 'fulfilled' ? rpc.value.quotas ?? parseLimits(rpc.value.limits) : [];
     let tokenUsage = usage.status === 'fulfilled' ? usage.value : null;
     const lifetimeTokens = count(rpc.value?.activity?.summary?.lifetimeTokens);
     if (!tokenUsage && lifetimeTokens !== null) tokenUsage = makeTokenUsage({ scope: 'Codex account activity (lifetime)', aggregateTokens: lifetimeTokens });
     if (!quotas.length && recorded) return {
       source: 'Local Codex session logs', quotas: recorded.quotas, quotaRecordedAt: new Date(recorded.timestamp).toISOString(), tokenUsage,
-      message: 'Live Codex quota is unavailable. Showing the last reading recorded by Codex.',
+      message: rpc.reason instanceof ProviderError ? `${rpc.reason.message} Showing the last reading recorded by Codex.` : 'Showing the last quota reading recorded by Codex.',
     };
     if (!quotas.length && !tokenUsage) throw rpc.reason ?? new ProviderError('Codex returned no supported subscription windows.');
     return {
-      source: 'Codex app server', quotas, tokenUsage,
+      source: cli ? 'Codex app server' : rpc.value?.source ?? 'Codex subscription', quotas, tokenUsage,
       message: quotas.length ? undefined : rpc.reason instanceof ProviderError ? rpc.reason.message : 'Subscription limits are unavailable.',
       tokenNote: tokenUsage ? undefined : 'No recent local token records are available.',
     };

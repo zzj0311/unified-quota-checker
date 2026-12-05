@@ -4,12 +4,14 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { parseArgs, parseEnv } from 'node:util';
 import { createChecker } from './checker.mjs';
+import { connectChrome } from './chrome.mjs';
 import { demoSnapshot } from './demo.mjs';
 import { ProviderError } from './model.mjs';
 import { loadAccounts, loadProviders } from './registry.mjs';
 
 const usage = `Usage
   node src/cli.mjs show [--json] [--account <id>] [--demo]
+  node src/cli.mjs connect --account <id>
   node src/cli.mjs providers
 
 Options
@@ -48,7 +50,7 @@ async function main() {
   } });
   const command = positionals[0] ?? 'show';
   if (values.help) { console.log(usage); return; }
-  if (positionals.length > 1 || !['show', 'providers', 'worker'].includes(command)) throw new ProviderError(usage);
+  if (positionals.length > 1 || !['show', 'connect', 'providers', 'worker'].includes(command)) throw new ProviderError(usage);
 
   const providers = values.demo && command !== 'providers' ? null : await loadProviders(values.plugins);
   if (command === 'providers') {
@@ -60,28 +62,51 @@ async function main() {
   const credentialsPath = process.env.QUOTA_ENV_FILE || join(location, 'UnifiedQuotaChecker', 'credentials.env');
   let lastContents;
   let check;
+  let env;
+  async function loadRuntime() {
+    let contents;
+    try { contents = await readFile(credentialsPath, 'utf8'); }
+    catch (error) { if (error.code !== 'ENOENT') throw new ProviderError('The local credential file could not be read.'); }
+    if (!check || contents !== lastContents) {
+      env = { ...parseEnv((contents ?? '').replace(/^\uFEFF/, '')), ...process.env };
+      check = createChecker({ providers, accounts, env, ttlMs: 240_000 });
+      lastContents = contents;
+    }
+  }
+
+  async function connect(accountId) {
+    const account = accounts.find(row => row.id === accountId);
+    const provider = providers?.get(account?.provider);
+    const entryUrl = typeof provider?.browserEntry === 'function' ? provider.browserEntry(account) : null;
+    if (!entryUrl || ['cli', 'cookie'].includes(account.options.source)) {
+      throw new ProviderError('This account does not have a Chrome sign-in page. Use a configured account ID.');
+    }
+    await loadRuntime();
+    await connectChrome(account, env, entryUrl);
+    return { browserOpened: true, accountLabel: account.label };
+  }
+
   async function refresh(force) {
     if (values.demo) {
       const snapshot = demoSnapshot(Date.now(), values.account);
       if (!snapshot.accounts.length) throw new ProviderError('Unknown account ID.');
       return snapshot;
     }
-    let contents;
-    try { contents = await readFile(credentialsPath, 'utf8'); }
-    catch (error) { if (error.code !== 'ENOENT') throw new ProviderError('The local credential file could not be read.'); }
-    if (!check || contents !== lastContents) {
-      const env = { ...parseEnv((contents ?? '').replace(/^\uFEFF/, '')), ...process.env };
-      check = createChecker({ providers, accounts, env, ttlMs: 240_000 });
-      lastContents = contents;
-    }
+    await loadRuntime();
     return check({ accountId: values.account, force });
   }
 
+  if (command === 'connect') {
+    const reply = await connect(values.account);
+    console.log(`${reply.accountLabel} is open in the dedicated profile. Sign in, close that Chrome window, then refresh the tray.`);
+    return;
+  }
   if (command === 'worker') {
     const io = createInterface({ input: process.stdin, crlfDelay: Infinity });
     for await (const line of io) {
-      if (line !== 'refresh' && line !== 'cached') continue;
-      try { console.log(JSON.stringify(await refresh(line === 'refresh'))); }
+      const browserAccount = /^connect ([a-z][a-z0-9-]*)$/.exec(line)?.[1];
+      if (!browserAccount && line !== 'refresh' && line !== 'cached') continue;
+      try { console.log(JSON.stringify(browserAccount ? await connect(browserAccount) : await refresh(line === 'refresh'))); }
       catch (error) { console.log(JSON.stringify({ error: error instanceof ProviderError ? error.message : 'Could not read quota.' })); }
     }
     return;

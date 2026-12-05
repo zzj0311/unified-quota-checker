@@ -10,6 +10,13 @@ const periods = { GXU_FIVE_HOURLY: ['5-hour', 300], GXU_WEEKLY: ['Weekly', 10080
 const origin = 'https://gemini.google.com';
 let knownSignature = signature;
 
+function accountPrefix(account) {
+  if (account.options.authUser === undefined) return '';
+  const index = String(account.options.authUser);
+  if (!/^\d+$/.test(index)) throw new ProviderError('Gemini authUser must be a numeric Google account index.');
+  return `/u/${index}`;
+}
+
 export function parseGemini(data) {
   const pools = (Array.isArray(data) ? data : [data])
     .map(entry => entry?.data?.viewer?.rpcs?.getUsageInfo?.pools).find(Array.isArray);
@@ -42,32 +49,42 @@ async function discoverSignature(request, headers, authUser) {
 
 export default {
   apiVersion: 1, id: 'gemini', label: 'Gemini web',
-  async collect(account, { env, request }) {
+  browserEntry: account => `${origin}${accountPrefix(account)}/usage`,
+  async collect(account, { env, request, browser, signal }) {
     const cookie = credential(account, env, 'cookieEnv', 'QUOTA_GEMINI_COOKIE');
-    if (!cookie) throw new ProviderError('Set QUOTA_GEMINI_COOKIE from your signed-in Gemini usage page.');
-    const authUser = account.options.authUser === undefined ? null : String(account.options.authUser);
-    if (authUser !== null && !/^\d+$/.test(authUser)) throw new ProviderError('Gemini authUser must be a numeric Google account index.');
-    const headers = { cookie, referer: `${origin}/usage` };
-    async function query(id) {
-      const prefix = authUser === null ? '' : `/u/${authUser}`;
-      const url = new URL(`${prefix}/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery`, origin);
-      url.searchParams.set('query_signature', id);
-      url.searchParams.set('variables', JSON.stringify(variables));
-      return parseGemini(await request(url, { headers, timeoutMs: 4500 }));
-    }
-    const attempted = knownSignature;
-    let quotas = await query(attempted).catch(error => {
-      if (error.message.includes('HTTP 401') || error.message.includes('HTTP 403')) throw error;
-      return [];
-    });
-    if (!quotas.length) {
-      const fresh = await discoverSignature(request, headers, authUser).catch(() => null);
-      if (fresh && fresh !== attempted) {
-        quotas = await query(fresh);
-        if (quotas.length) knownSignature = fresh;
+    const legacy = account.options.source === 'cookie';
+    if (legacy && !cookie) throw new ProviderError('Legacy cookie mode needs a configured Gemini session header.');
+    const prefix = accountPrefix(account);
+    const authUser = prefix ? prefix.slice(3) : null;
+    const headers = cookie ? { cookie, referer: `${origin}/usage` } : {};
+    const queryPath = `${prefix}/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery`;
+    async function read(session, observed) {
+      let quotas = parseGemini(observed);
+      if (quotas.length) return quotas;
+      async function query(id) {
+        const url = new URL(queryPath, origin);
+        url.searchParams.set('query_signature', id);
+        url.searchParams.set('variables', JSON.stringify(variables));
+        return parseGemini(await session(url, { headers, timeoutMs: 4500 }));
       }
+      const attempted = knownSignature;
+      quotas = await query(attempted).catch(error => {
+        if (/HTTP 40[13]|Sign in again/.test(error.message)) throw error;
+        return [];
+      });
+      if (!quotas.length) {
+        const discover = (url, options) => new URL(url).origin === origin ? session(url, options) : request(url, options);
+        const fresh = await discoverSignature(discover, headers, authUser).catch(() => null);
+        if (fresh && fresh !== attempted) {
+          quotas = await query(fresh);
+          if (quotas.length) knownSignature = fresh;
+        }
+      }
+      return quotas;
     }
-    if (!quotas.length) throw new ProviderError('Gemini returned no supported limits. Check the signed-in account or refresh its session cookie.');
+    const quotas = legacy ? await read(request) : await browser.withPage(account,
+      `${origin}${prefix}/usage`, async page => read(page.request, await page.response(queryPath, 2100)), signal, [queryPath]);
+    if (!quotas.length) throw new ProviderError('Gemini returned no supported limits. Check the signed-in account in Chrome.');
     return { source: 'Gemini usage page', quotas, tokenNote: 'The Gemini web usage response supplies quota percentages and resets.' };
   },
 };

@@ -6,6 +6,18 @@ import { count, number, ProviderError, quota, windowLabel } from '../src/model.m
 
 const pool = 'Kimi membership';
 const week = 10080;
+const billingPath = '/apiv2/kimi.gateway.billing.v1.BillingService/GetUsages';
+const subscriptionPath = '/apiv2/kimi.gateway.membership.v2.MembershipService/GetSubscriptionStats';
+
+function kimiDomain(account) {
+  const region = account.options.region ?? 'china';
+  if (!['international', 'china'].includes(region)) throw new ProviderError('Set Kimi region to china or international.');
+  return region === 'international' ? 'kimi.ai' : 'kimi.com';
+}
+
+function usagePage(account) {
+  return `https://www.${kimiDomain(account)}/membership/subscription?tab=quota`;
+}
 
 function ratioQuota(id, label, durationMinutes, used, resetAt) {
   const ratio = number(used);
@@ -65,33 +77,47 @@ export function kimiHistoryReader() {
 }
 
 export default {
-  apiVersion: 1, id: 'kimi', label: 'Kimi',
-  async collect(account, { env, request, now, signal }) {
+  apiVersion: 1, id: 'kimi', label: 'Kimi', browserEntry: usagePage,
+  async collect(account, { env, request, now, signal, browser }) {
     const token = credential(account, env, 'webTokenEnv', 'QUOTA_KIMI_WEB_TOKEN');
     const key = credential(account, env, 'apiKeyEnv', 'KIMI_CODE_API_KEY');
-    const apiMode = account.options.source !== 'web' && Boolean(key);
-    const region = account.options.region ?? 'china';
-    if (!['international', 'china'].includes(region)) throw new ProviderError('Set Kimi region to china or international.');
-    const domain = region === 'international' ? 'kimi.ai' : 'kimi.com';
-    const web = (path, body) => request(`https://www.${domain}/apiv2/${path}`, {
+    const apiMode = !['web', 'chrome'].includes(account.options.source) && Boolean(key);
+    const domain = kimiDomain(account);
+    const web = (path, body) => request(`https://www.${domain}${path}`, {
       method: 'POST', body, headers: { authorization: `Bearer ${token}`, 'connect-protocol-version': '1',
         'x-msh-platform': 'web', 'x-language': 'en-US', 'r-timezone': Intl.DateTimeFormat().resolvedOptions().timeZone },
     });
-    const quotasTask = apiMode
-      ? request(`https://api.${domain}/coding/v1/usages`, { headers: { authorization: `Bearer ${key}` } })
-      : token ? web('kimi.gateway.billing.v1.BillingService/GetUsages', { scope: ['FEATURE_CODING'] }) : Promise.resolve(null);
-    const statsTask = !apiMode && token ? web('kimi.gateway.membership.v2.MembershipService/GetSubscriptionStats', {}) : Promise.resolve(null);
+    const tokenMode = !apiMode && token && account.options.source === 'web';
+    const browserMode = !apiMode && !tokenMode;
+    let quotasTask;
+    if (apiMode) {
+      quotasTask = request(`https://api.${domain}/coding/v1/usages`, { headers: { authorization: `Bearer ${key}` } })
+        .then(data => parseKimi(data));
+    } else if (tokenMode) {
+      quotasTask = Promise.allSettled([web(billingPath, { scope: ['FEATURE_CODING'] }), web(subscriptionPath, {})])
+        .then(([data, stats]) => {
+          const quotas = parseKimi(data.value, stats.value);
+          if (!quotas.length && (data.reason || stats.reason)) throw data.reason ?? stats.reason;
+          return quotas;
+        });
+    } else {
+      quotasTask = browser.withPage(account, usagePage(account), async page => {
+        const [data, stats] = await Promise.all([page.response(billingPath), page.response(subscriptionPath)]);
+        return parseKimi(data, stats);
+      }, signal, [billingPath, subscriptionPath]);
+    }
     const range = historyRange(account, now);
     const home = account.options.historyHome ?? env.KIMI_CODE_HOME ?? join(homedir(), '.kimi-code');
-    const [data, stats, usage] = await Promise.allSettled([
-      quotasTask, statsTask, readHistory({ root: join(home, 'sessions'), matches: file => /[/\\]wire\.jsonl$/i.test(file),
+    const [data, usage] = await Promise.allSettled([
+      quotasTask, readHistory({ root: join(home, 'sessions'), matches: file => /[/\\]wire\.jsonl$/i.test(file),
         makeReader: kimiHistoryReader, range, scope: 'Local Kimi Code session logs', signal: AbortSignal.any([signal, AbortSignal.timeout(4_000)]) }),
     ]);
-    const quotas = parseKimi(data.value, stats.value);
+    const quotas = data.value ?? [];
     const tokenUsage = usage.value ?? null;
-    const message = !key && !token ? 'Set KIMI_CODE_API_KEY or QUOTA_KIMI_WEB_TOKEN.' : 'Kimi membership limits are unavailable.';
-    if (!quotas.length && !tokenUsage) throw data.reason ?? stats.reason ?? new ProviderError(message);
-    return { source: apiMode ? 'Kimi Code usage endpoint' : 'Kimi membership', quotas, tokenUsage,
+    const message = data.reason instanceof ProviderError ? data.reason.message
+      : browserMode ? 'Chrome did not return Kimi membership quota. Check the sign-in or use a Kimi Code API key.' : 'Kimi membership limits are unavailable.';
+    if (!quotas.length && !tokenUsage) throw new ProviderError(message);
+    return { source: apiMode ? 'Kimi Code usage endpoint' : browserMode ? 'Kimi membership in Chrome' : 'Kimi membership', quotas, tokenUsage,
       message: quotas.length ? undefined : message, tokenNote: tokenUsage ? undefined : 'No recent local Kimi Code token records are available.' };
   },
 };

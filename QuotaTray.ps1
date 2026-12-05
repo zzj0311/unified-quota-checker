@@ -23,14 +23,6 @@ if (-not $nodePath -or -not [IO.File]::Exists($nodePath)) {
     [void][Windows.Forms.MessageBox]::Show($message, 'AI Quotas')
     exit 1
 }
-$bundledCodex = $null
-if (-not $env:QUOTA_CODEX_EXE -and -not (Get-Command codex.exe -CommandType Application -ErrorAction SilentlyContinue)) {
-    $codexPackage = try { Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction Stop | Select-Object -First 1 } catch { $null }
-    if ($codexPackage) {
-        $candidate = Join-Path $codexPackage.InstallLocation 'app\resources\codex.exe'
-        if ([IO.File]::Exists($candidate)) { $bundledCodex = $candidate }
-    }
-}
 
 function Color([string]$Hex) { [Drawing.ColorTranslator]::FromHtml($Hex) }
 $background = Color '#10141D'
@@ -56,6 +48,7 @@ $script:updateMode = $null
 $script:nextLauncher = $null
 $script:snapshot = $null
 $script:lastError = $null
+$script:browserNotice = $null
 $script:tokenView = $false
 $script:nextRefresh = [DateTime]::UtcNow
 $script:resetLabels = [Collections.Generic.List[Windows.Forms.Label]]::new()
@@ -261,8 +254,10 @@ function New-QuotaCard($Account) {
 
 function Update-Summary {
     $refreshButton.Enabled = $null -eq $script:pending
+    if ($connectMenu) { $connectMenu.Enabled = ($null -eq $script:pending -and $connectMenu.DropDownItems.Count -gt 0) }
     if ($script:pending) { $summaryLabel.Text = 'Checking accounts...'; return }
     if ($script:lastError) { $summaryLabel.Text = $script:lastError; $tooltip.SetToolTip($summaryLabel, $script:lastError); return }
+    if ($script:browserNotice) { $summaryLabel.Text = $script:browserNotice; $tooltip.SetToolTip($summaryLabel, $script:browserNotice); return }
     if ($script:snapshot) {
         $time = (Get-Instant $script:snapshot.generatedAt).LocalDateTime.ToString('HH:mm')
         $readable = @($script:snapshot.accounts | Where-Object { $_.status -eq 'ok' }).Count
@@ -301,22 +296,38 @@ function Start-Worker {
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
     $info.StandardOutputEncoding = [Text.Encoding]::UTF8
-    if ($bundledCodex) { $info.EnvironmentVariables['QUOTA_BUNDLED_CODEX_EXE'] = $bundledCodex }
     $script:worker = [Diagnostics.Process]::Start($info)
     $script:worker.BeginErrorReadLine()
 }
 
-function Request-Refresh([bool]$Force) {
+function Send-WorkerCommand([string]$Command) {
     if ($script:pending) { return }
     $script:nextRefresh = [DateTime]::UtcNow.AddMinutes(5)
+    $script:browserNotice = $null
     try {
         if (-not $script:worker -or $script:worker.HasExited) { Start-Worker }
-        $script:worker.StandardInput.WriteLine($(if ($Force) { 'refresh' } else { 'cached' }))
+        $script:worker.StandardInput.WriteLine($Command)
         $script:worker.StandardInput.Flush()
         $script:pending = $script:worker.StandardOutput.ReadLineAsync()
         $timer.Interval = 150
     } catch { $script:lastError = 'Could not start the quota worker.' }
     Update-Summary
+}
+
+function Request-Refresh([bool]$Force) {
+    Send-WorkerCommand $(if ($Force) { 'refresh' } else { 'cached' })
+}
+
+function Update-ConnectMenu {
+    if (-not $connectMenu) { return }
+    foreach ($item in @($connectMenu.DropDownItems)) { $item.Dispose() }
+    foreach ($account in $script:snapshot.accounts) {
+        if (-not $account.canConnect) { continue }
+        $item = [Windows.Forms.ToolStripMenuItem]::new([string]$account.label)
+        $item.Tag = $account.id
+        $item.Add_Click({ param($sender, $eventArgs) Send-WorkerCommand ('connect ' + $sender.Tag) })
+        [void]$connectMenu.DropDownItems.Add($item)
+    }
 }
 
 function Receive-Refresh {
@@ -330,7 +341,13 @@ function Receive-Refresh {
         $result = ConvertFrom-Json -InputObject $line
         if ($result.error) { $script:lastError = $result.error; Update-Summary; return }
         $script:lastError = $null
+        if ($result.browserOpened) {
+            $script:browserNotice = 'Sign in, close the dedicated Chrome window, then refresh.'
+            Update-Summary
+            return
+        }
         $script:snapshot = $result
+        Update-ConnectMenu
         Show-Snapshot
     } catch { $script:lastError = 'Could not read the quota worker response.'; Update-Summary }
 }
@@ -424,6 +441,7 @@ $timer.Add_Tick({
 
 $tray = $null
 $menu = $null
+$connectMenu = $null
 $context = $null
 $mutex = $null
 $trayIcon = $null
@@ -457,8 +475,11 @@ try {
     $menu = [Windows.Forms.ContextMenuStrip]::new()
     [void]$menu.Items.Add('Open AI Quotas', $null, { Show-Popup })
     [void]$menu.Items.Add('Refresh now', $null, { Request-Refresh $true })
+    $connectMenu = [Windows.Forms.ToolStripMenuItem]::new('Connect with Chrome')
+    $connectMenu.Enabled = $false
+    [void]$menu.Items.Add($connectMenu)
     $updateItem = $menu.Items.Add('Check for updates...', $null, { Start-ReleaseAction 'check' })
-    [void]$menu.Items.Add('Edit local credentials', $null, {
+    [void]$menu.Items.Add('Edit local settings or Kimi API key', $null, {
         try {
             $credentialFile = if ($env:QUOTA_ENV_FILE) { $env:QUOTA_ENV_FILE } else { Join-Path $env:LOCALAPPDATA 'UnifiedQuotaChecker\credentials.env' }
             $credentialFile = [IO.Path]::GetFullPath($credentialFile)

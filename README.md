@@ -23,17 +23,19 @@ powershell.exe -NoProfile -STA -ExecutionPolicy RemoteSigned -File .\QuotaTray.p
 
 ## Connect your accounts
 
-**Edit local credentials** in the tray menu opens `%LOCALAPPDATA%\UnifiedQuotaChecker\credentials.env`. The project folder can stay on Google Drive while this file stays local to Windows. Provide values there or set environment variables before launching. The worker rereads the file at refresh. `QUOTA_ENV_FILE` can point to a different local file.
+Right-click **AI Quotas → Connect with Chrome**, choose an account, and sign in on the provider’s website. Close the dedicated Chrome windows after signing in, then click **Refresh**. The tray starts Chrome only when refreshing configured profiles. It keeps browser profiles under `%LOCALAPPDATA%\UnifiedQuotaChecker\ChromeProfiles`, outside Google Drive. The default accounts share one dedicated profile. Additional account IDs each get their own profile.
+
+The tray reads usage in Chrome over a private process pipe. Chrome manages the sign-ins. Set `QUOTA_CHROME_EXE` to an absolute path if Chrome is installed in a nonstandard location. **Edit local settings or Kimi API key** opens `%LOCALAPPDATA%\UnifiedQuotaChecker\credentials.env` for optional settings, and `QUOTA_ENV_FILE` can point to another local file.
 
 | Provider | Setup | Usage shown |
 | --- | --- | --- |
-| Codex | Sign in to the Codex CLI with ChatGPT. Set `QUOTA_CODEX_EXE` if the CLI binary is outside `PATH`. | Subscription windows from the Codex app server. During a failed live check, the last measured window in a recent local session is marked **Last reading**. Recent token totals come from this profile's local session logs. If those are unavailable, the app can show the account activity total from the app server. |
-| Antigravity | Install a current Antigravity CLI and sign in once with `agy`. `QUOTA_AGY_EXE` can point to the binary. | Signed-in CLI's `/usage` groups, including Gemini and Claude/GPT, with each reported 5-hour or weekly window. Supported local conversation databases supply token counts for this machine. |
-| Gemini web | Set `QUOTA_GEMINI_COOKIE` to the value of the `Cookie` request header from your signed-in Gemini usage page. | 5-hour and weekly quotas when the Gemini app reports them. The usage page supplies percentages and resets. |
-| Cursor | Set `QUOTA_CURSOR_COOKIE` to the value of the `Cookie` request header from your signed-in Cursor dashboard. | Billing-cycle allowances, Grok Bot's own reset or trial expiry, and account token totals from usage events. |
-| Kimi | Set `KIMI_CODE_API_KEY` from Kimi Code, or set `QUOTA_KIMI_WEB_TOKEN` to the bare access token from your signed-in Kimi web account. Set `options.region` to `international` for credentials issued on `kimi.ai`. Use `options.source` of `web` to choose the web token if both credentials are present. | Kimi's shared monthly total where reported, plus any additional time windows the plan returns. Supported local Kimi Code logs supply token counters. |
+| Codex | The default account uses an existing ChatGPT sign-in from Codex’s `auth.json` if present. For Chrome, choose **Connect with Chrome**, sign in, and open the [Codex Usage tab](https://chatgpt.com/codex/cloud/settings/analytics#usage). Close that window and refresh. | Codex subscription windows. During a failed live check, a recent local reading is marked **Last reading**. Supported local Codex session logs supply token history. |
+| Antigravity | Leave the signed-in Antigravity desktop app running on Windows while the tray refreshes. It reads the desktop app’s local quota connection for the default account. | The Gemini and Claude/GPT pools and each reported reset window. Supported local conversation databases supply token counts for this machine. |
+| Gemini web | Connect with Chrome and sign in to the Gemini web app. | 5-hour and weekly quotas when the Gemini app reports them. The usage page supplies percentages and resets. |
+| Cursor | Connect with Chrome and sign in on the Cursor dashboard. | Billing-cycle allowances, Grok Bot's own reset or trial expiry, and account token totals from usage events, where available for the selected plan. |
+| Kimi | Connect with Chrome, or set `KIMI_CODE_API_KEY` from Kimi Code. Set `options.region` to `international` for `kimi.ai`. Set `options.source` to `chrome` to choose Chrome when a key is present. | Kimi's shared monthly total where reported, plus any additional time windows the plan returns. Supported local Kimi Code logs supply token counters. |
 
-To get a Gemini or Cursor session header, open the provider's official usage page in your browser and open **Developer Tools → Network**. Reload the page, select the Gemini `executeQuery` request with usage data or Cursor's `usage-summary` request, then copy the value under **Request Headers → Cookie** to the matching local setting. Copy the value alone. When the session expires, repeat the step after signing in. The checker makes requests directly and needs no browser extension or browser process at refresh time.
+For terminal setup, `node src/cli.mjs connect --account gemini` opens the corresponding dedicated sign-in window. Legacy options are available in `accounts.json` when needed. Set `options.source` to `cli` for Codex or Antigravity to use their installed CLIs, `cookie` for an existing Gemini or Cursor session header, or `web` for an existing Kimi web token.
 
 The default token history window is seven days. Use `historyDays` in an account's `options` to set 1–30 days. Read/input means uncached input where the data source provides that split. Write/output is the provider's output counter. Cache writes and zero values are displayed only when the source reports them or its format uses omitted protobuf counters for zero. Local log totals describe activity on this machine, and subscription percentages measure the provider's allowance. Each reading includes its scope and time range. Partial histories and stale readings are labeled.
 
@@ -41,7 +43,9 @@ Gemini web is the consumer app. Google AI Studio is a developer workbench for tr
 
 ## Add an account or provider
 
-Copy `accounts.example.json` to `accounts.json` to change the five defaults. Use unique account IDs. Multiple rows can use one provider with separate options. For example, use `cookieEnv` to assign different local environment variable names to two Gemini or Cursor accounts. Gemini supports a numeric `authUser` account index for Google multi-sign-in. Codex's `home` option selects the local CLI profile and its logs. Antigravity's `home` option selects the CLI home, and its usage report reflects the account signed in to that CLI. Kimi supports `apiKeyEnv`, `webTokenEnv`, and `historyHome`.
+Copy `accounts.example.json` to `accounts.json` to change the five defaults. Use unique account IDs. Multiple rows can use one provider with separate options. Gemini supports a numeric `authUser` account index for Google multi-sign-in. Codex's `home` option selects the local history and the CLI profile if CLI mode is selected. Antigravity's `home` option selects the local history root and the CLI home in CLI mode. Kimi supports `apiKeyEnv`, `webTokenEnv`, and `historyHome`. Legacy Gemini or Cursor cookie mode supports `cookieEnv`.
+
+For Codex, `options.source: "auth"` uses the existing sign-in in `options.home` (or `CODEX_HOME`, which defaults to `~/.codex`). The tray reads the current access token and sends it only to ChatGPT’s Codex usage endpoint. Codex remains responsible for renewing the sign-in. `options.source: "chrome"` uses the dedicated Chrome profile and briefly opens a regular Chrome window during checks. An account using keyring-only storage can use the Chrome option. [Codex credential storage](https://developers.openai.com/codex/auth)
 
 Add a trusted `.mjs` file under `plugins/`. The registry loads it automatically on restart. Set `defaultAccount: false` for a provider that should appear only if an account is configured. Both the tray and the CLI use the same extension contract.
 
@@ -68,7 +72,7 @@ export default {
 };
 ```
 
-An adapter returns `quotas` and optionally `tokenUsage`, `tokenNote`, and `message`. Use `makeTokenUsage` from `src/model.mjs` for reported token counters and `ProviderError` for user-facing errors. `request` supplies an abort signal and a per-request timeout. Extensions execute as local JavaScript with the app's permissions. An extension can define optional setup for future account types without changing the tray or CLI.
+An adapter returns `quotas` and optionally `tokenUsage`, `tokenNote`, and `message`. Use `makeTokenUsage` from `src/model.mjs` for reported token counters and `ProviderError` for user-facing errors. `request` supplies an abort signal and a per-request timeout. A `browserEntry(account)` function adds a Chrome connection menu item. During collection, `browser.withPage` can make same-origin requests or read responses for explicitly selected paths in the account's dedicated profile. Extensions execute as local JavaScript with the app's permissions.
 
 ## Verify locally
 
