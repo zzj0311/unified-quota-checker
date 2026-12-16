@@ -123,9 +123,11 @@ test('Windows cleanup selects only older releases whose local files carried over
   const pointer = join(root, '.quota-active-release');
   await writeFile(pointer, portableName('0.2.10'));
   const powershell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const cleanup = fileURLToPath(new URL('../scripts/Remove-OldPortableReleases.ps1', import.meta.url));
+  const cleanup = join(current, 'scripts', 'Remove-OldPortableReleases.ps1');
+  await mkdir(join(current, 'scripts'));
+  await copyFile(fileURLToPath(new URL('../scripts/Remove-OldPortableReleases.ps1', import.meta.url)), cleanup);
   const preview = async () => (await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy',
-    'RemoteSigned', '-File', cleanup, '-CurrentDirectory', current, '-WhatIf', '-Verbose'], { windowsHide: true, timeout: 10000 })).stdout;
+    'RemoteSigned', '-File', cleanup, '-WhatIf', '-Verbose'], { windowsHide: true, timeout: 10000 })).stdout;
   assert.equal((await preview()).trim(), '');
   await writeFile(pointer, portableName('0.2.11'));
   const selected = await preview();

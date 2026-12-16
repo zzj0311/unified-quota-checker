@@ -1,8 +1,9 @@
 [CmdletBinding(SupportsShouldProcess)]
-param([string]$CurrentDirectory = (Split-Path -Parent $PSScriptRoot))
+param([string]$CurrentDirectory)
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+if (-not $CurrentDirectory) { $CurrentDirectory = Split-Path -Parent $PSScriptRoot }
 $folderPattern = '^unified-quota-checker-v(?<version>\d+\.\d+\.\d+)-windows-x64$'
 $reparsePoint = [IO.FileAttributes]::ReparsePoint
 $packagedDirectories = @('providers', 'runtime', 'scripts', 'src')
