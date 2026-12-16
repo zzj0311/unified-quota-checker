@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -96,7 +96,7 @@ test('the Windows updater works when the parent has an incompatible PowerShell m
 });
 
 test('Windows cleanup selects only older releases whose local files carried over', { skip: process.platform !== 'win32' }, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'quota-cleanup-test-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'quota-cleanup-test-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const setup = async (version, options = {}) => {
     const folder = join(root, portableName(version));
@@ -129,9 +129,9 @@ test('Windows cleanup selects only older releases whose local files carried over
   assert.equal((await preview()).trim(), '');
   await writeFile(pointer, portableName('0.2.11'));
   const selected = await preview();
-  assert.ok(selected.includes(eligible), selected);
+  assert.ok(selected.includes(basename(eligible)), selected || `Cleanup did not select the eligible release at ${eligible}.`);
   for (const preserved of [current, differentAccounts, differentPlugin, extraFile, otherProject, newer]) {
-    assert.ok(!selected.includes(preserved), selected);
+    assert.ok(!selected.includes(basename(preserved)), selected);
     await access(preserved);
   }
   await access(eligible);
@@ -147,6 +147,6 @@ test('Windows cleanup selects only older releases whose local files carried over
       t.skip('The test environment does not allow creating junctions.');
       return;
     }
-    assert.ok(!(await preview()).includes(linked));
+    assert.ok(!(await preview()).includes(basename(linked)));
   });
 });

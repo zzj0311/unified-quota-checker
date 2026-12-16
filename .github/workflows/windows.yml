@@ -31,6 +31,9 @@ jobs:
             '### Windows test output', '', '```text' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
             $testOutput | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
             '```' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            $details = ($testOutput | Select-Object -Last 35) -join "`n"
+            $details = $details.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error::$details"
             exit $LASTEXITCODE
           }
       - name: Build and verify portable Windows package
