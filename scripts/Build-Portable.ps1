@@ -2,7 +2,9 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [string]$NodeVersion = '24.22.3',
     [string]$Repository = 'zzj0311/unified-quota-checker',
-    [switch]$Verify
+    [switch]$Verify,
+    [ValidatePattern('^[0-9a-fA-F]{40}$')][string]$SigningCertificateThumbprint,
+    [string]$SigningTimestampServer
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,6 +16,14 @@ if ($NodeVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Use an exact Node.js vers
 if ($Repository -notmatch '^[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+$') { throw 'Use a GitHub owner/repository name.' }
 if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne ('v' + $package.version)) {
     throw 'The Git release tag must match the package version.'
+}
+if ([bool]$SigningCertificateThumbprint -ne [bool]$SigningTimestampServer) {
+    throw 'Provide both a code-signing certificate thumbprint and a timestamp server.'
+}
+if ($SigningCertificateThumbprint) {
+    $signingCertificate = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
+        Where-Object Thumbprint -eq $SigningCertificateThumbprint
+    if (-not $signingCertificate) { throw 'The code-signing certificate with a private key was not found in Cert:\CurrentUser\My.' }
 }
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -66,6 +76,15 @@ foreach ($item in $ship) {
 }
 $metadata = @{ version = $package.version; repository = $Repository; platform = 'windows-x64' } | ConvertTo-Json -Compress
 [IO.File]::WriteAllText((Join-Path $stage 'portable-release.json'), $metadata, [Text.UTF8Encoding]::new($false))
+
+if ($SigningCertificateThumbprint) {
+    foreach ($scriptFile in (Get-ChildItem -LiteralPath $stage -Filter '*.ps1' -File -Recurse)) {
+        $signature = Set-AuthenticodeSignature -LiteralPath $scriptFile.FullName -Certificate $signingCertificate -HashAlgorithm SHA256 -TimestampServer $SigningTimestampServer
+        if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate) {
+            throw "Signing $($scriptFile.Name) did not produce a valid timestamped signature. $($signature.StatusMessage)"
+        }
+    }
+}
 
 if ($Verify) {
     & (Join-Path $runtime 'node.exe') (Join-Path $stage 'src\cli.mjs') show --demo --account cursor --json | Out-Null

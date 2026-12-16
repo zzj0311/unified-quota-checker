@@ -52,4 +52,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
-        run: gh release create "$RELEASE_TAG" release/*.zip release/*.zip.sha256 --verify-tag --generate-notes --title "$RELEASE_TAG"
+        run: >-
+          gh release create "$RELEASE_TAG" release/*.zip release/*.zip.sha256 --verify-tag --generate-notes --title "$RELEASE_TAG"
+          --notes 'For a fresh install, verify the ZIP against its `.zip.sha256` file. Open **Properties** on the verified ZIP, select **Unblock** if shown, then extract and open `Start-QuotaTray.vbs`. See the [install and update instructions](https://github.com/zzj0311/unified-quota-checker#run-it) for details.'

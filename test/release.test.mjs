@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -76,6 +76,13 @@ test('the Windows updater works when the parent has an incompatible PowerShell m
   const args = { archive, release: { version: '0.1.10', digest: sha }, repository, current, output,
     installer: fileURLToPath(new URL('../scripts/Install-PortableUpdate.ps1', import.meta.url)),
     env: { ...process.env, PSModulePath: join(root, 'nonexistent-module-dir') } };
+  const blockedInstaller = join(root, 'Install-PortableUpdate.ps1');
+  await copyFile(args.installer, blockedInstaller);
+  await writeFile(`${blockedInstaller}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n');
+  await assert.rejects(installArchive({ ...args, installer: blockedInstaller }), {
+    code: 'INSTALLER_BLOCKED', message: /PowerShell blocked.*select Unblock/,
+  });
+  await assert.rejects(access(join(output, portableName('0.1.10'))), { code: 'ENOENT' });
   const install = () => installArchive(args).catch(error => {
     assert.fail(error.cause?.stderr?.trim() || error.cause?.message || error.message);
   });
@@ -84,4 +91,6 @@ test('the Windows updater works when the parent has an incompatible PowerShell m
   assert.equal(await readFile(join(output, portableName('0.1.10'), 'accounts.json'), 'utf8'), 'local account configuration');
   assert.equal(await readFile(join(output, '.quota-active-release'), 'utf8'), portableName('0.1.10'));
   assert.equal(await install(), launcher);
+  await writeFile(join(output, portableName('0.1.10'), '.installed-sha256'), 'different digest');
+  await assert.rejects(installArchive(args), /A different copy of this version already exists/);
 });

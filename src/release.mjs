@@ -140,7 +140,17 @@ export async function installArchive({ archive, release, repository, current, ou
     return expected;
   } catch (error) {
     if (error.killed) throw new Error('Windows PowerShell timed out while extracting the verified update.', { cause: error });
-    throw new Error('The verified download could not be extracted into a new portable folder.', { cause: error });
+    const stderr = error.stderr?.trim();
+    if (/SecurityError:[^\r\n]*\r?\n\s*\+\s*FullyQualifiedErrorId\s*:\s*UnauthorizedAccess\b/.test(stderr ?? '')) {
+      const zone = await readFile(`${installer}:Zone.Identifier`, 'utf8').catch(() => '');
+      if (/^ZoneId=[34]\s*$/m.test(zone)) {
+        const blocked = new Error('Windows PowerShell blocked scripts\\Install-PortableUpdate.ps1. If you downloaded this copy from the official release, open the installer’s Properties, select Unblock, and retry the update.', { cause: error });
+        blocked.code = 'INSTALLER_BLOCKED';
+        throw blocked;
+      }
+    }
+    const reason = (stderr || error.message).split(/\r?\n(?=At |\s*\+)/, 1)[0].replace(/\s+/g, ' ').slice(0, 400);
+    throw new Error(`Could not install the verified update. ${reason}`, { cause: error });
   }
 }
 
@@ -178,7 +188,7 @@ async function main() {
 
 if (process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === process.argv[1].toLowerCase()) {
   main().then(result => console.log(JSON.stringify(result)), error => {
-    console.log(JSON.stringify({ error: error?.message ?? 'The GitHub update failed.' }));
+    console.log(JSON.stringify({ error: error?.message ?? 'The GitHub update failed.', installerBlocked: error?.code === 'INSTALLER_BLOCKED' }));
     process.exitCode = 1;
   });
 }

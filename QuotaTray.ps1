@@ -455,7 +455,20 @@ function Receive-ReleaseAction {
     $updateItem.Text = 'Check for updates...'
     $updateItem.Enabled = $true
     $timer.Interval = if ($script:pending) { 150 } else { 2500 }
-    if ($result.error) {
+    if ($result.installerBlocked) {
+        $message = $result.error + "`r`n`r`nOpen the installer Properties now?"
+        $choice = [Windows.Forms.MessageBox]::Show($message, 'AI Quotas', 'YesNo', 'Warning', 'Button2')
+        if ($choice -eq 'Yes') {
+            $installer = Join-Path $root 'scripts\Install-PortableUpdate.ps1'
+            try {
+                $shell = New-Object -ComObject Shell.Application
+                $folder = $shell.NameSpace([IO.Path]::GetDirectoryName($installer))
+                $folder.ParseName([IO.Path]::GetFileName($installer)).InvokeVerb('properties')
+            } catch {
+                [void][Windows.Forms.MessageBox]::Show("Open Properties for this file in Explorer.`r`n`r`n$installer", 'AI Quotas')
+            }
+        }
+    } elseif ($result.error) {
         [void][Windows.Forms.MessageBox]::Show($result.error, 'AI Quotas')
     } elseif ($script:updateMode -eq 'install') {
         if ($result.launcher -and [IO.File]::Exists($result.launcher)) {

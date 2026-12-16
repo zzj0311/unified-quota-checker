@@ -4,9 +4,10 @@ A native Windows tray app for Codex, Antigravity, Gemini web, Cursor, and Kimi. 
 
 ## Run it
 
-1. Download and extract the Windows x64 ZIP. It includes `runtime\node.exe`. If Windows blocks extracted scripts, open the ZIP's Properties and choose **Unblock** before extracting. [Download the latest release](https://github.com/zzj0311/unified-quota-checker/releases/latest)
-2. Double-click `Start-QuotaTray.vbs` in the extracted folder. If Windows puts the icon in the notification-area overflow, click **Show hidden icons**, then click **AI Quotas**.
-3. Connect the accounts below. The tray polls every five minutes. **Refresh** checks immediately and **Quit** closes the tray and its worker.
+1. Download the Windows x64 ZIP and its matching `.zip.sha256` file. Run `Get-FileHash -Algorithm SHA256 -LiteralPath '<path to the ZIP>'` in PowerShell and compare the hash with the first value in the checksum file. [Download the latest release](https://github.com/zzj0311/unified-quota-checker/releases/latest)
+2. On the verified ZIP, right-click **Properties**, select **Unblock** if shown, and click **Apply**. Then extract it into a folder you can write to. The ZIP includes `runtime\node.exe`.
+3. Double-click `Start-QuotaTray.vbs` in the extracted folder. If Windows puts the icon in the notification-area overflow, click **Show hidden icons**, then click **AI Quotas**.
+4. Connect the accounts below. The tray polls every five minutes. **Refresh** checks immediately and **Quit** closes the tray and its worker.
 
 The first normal launch of the portable release enables **Start with Windows** for the current user. The tray opens in the notification area at sign-in. Right-click the tray icon to change this setting. After moving the portable folder, open the launcher at its new location to update the startup shortcut.
 
@@ -15,6 +16,8 @@ When running from this source checkout, the launcher also looks for the portable
 ## Update the app
 
 Right-click the tray icon and choose **Check for updates**. If you accept a newer version, the app downloads the public GitHub Release, verifies its SHA-256 checksum, and starts the new portable copy alongside the old one. The updater carries over `accounts.json` and top-level `.mjs` provider extensions. Credential files under `%LOCALAPPDATA%` are shared across portable versions. The launcher in an earlier portable folder opens the active version in the same parent folder. Set `QUOTA_RELEASE_HOME` to choose a different updates directory.
+
+If an already-extracted copy from the official release reports a blocked PowerShell installer, choose **Yes** to open its Properties, select **Unblock**, and retry the update. You can also open **Properties** for `scripts\Install-PortableUpdate.ps1` in Explorer. If the tray itself will not open, follow the manual install steps above to extract the verified ZIP again.
 
 ```powershell
 node src/cli.mjs show
@@ -104,6 +107,8 @@ Build a portable ZIP and SHA-256 file outside the synced project folder.
 ```
 
 GitHub Actions runs the tests, builds the portable ZIP, and smoke-tests the bundled runtime on pushes and pull requests. A pushed `vX.Y.Z` tag that matches `package.json` publishes the ZIP and checksum as a GitHub Release. [Windows CI and release workflow](https://github.com/zzj0311/unified-quota-checker/actions/workflows/windows.yml)
+
+To build with Authenticode signatures, pass `-SigningCertificateThumbprint` for a trusted code-signing certificate with a private key in `Cert:\CurrentUser\My` and `-SigningTimestampServer` for its publisher's Authenticode timestamp URL. The build signs and validates the packaged PowerShell scripts before creating the ZIP and its checksum. [PowerShell script signing](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_signing)
 
 ## References
 
