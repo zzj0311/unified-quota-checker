@@ -24,7 +24,15 @@ jobs:
           architecture: x64
           package-manager-cache: false
       - name: Run provider and updater tests
-        run: node --test
+        shell: pwsh
+        run: |
+          node --test 2>&1 | Tee-Object -Variable testOutput
+          if ($LASTEXITCODE -ne 0) {
+            '### Windows test output', '', '```text' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            $testOutput | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '```' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            exit $LASTEXITCODE
+          }
       - name: Build and verify portable Windows package
         shell: pwsh
         run: ./scripts/Build-Portable.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'quota-dist') -Repository $env:GITHUB_REPOSITORY -Verify
