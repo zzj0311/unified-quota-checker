@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -93,4 +93,60 @@ test('the Windows updater works when the parent has an incompatible PowerShell m
   assert.equal(await install(), launcher);
   await writeFile(join(output, portableName('0.1.10'), '.installed-sha256'), 'different digest');
   await assert.rejects(installArchive(args), /A different copy of this version already exists/);
+});
+
+test('Windows cleanup selects only older releases whose local files carried over', { skip: process.platform !== 'win32' }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'quota-cleanup-test-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const setup = async (version, options = {}) => {
+    const folder = join(root, portableName(version));
+    await Promise.all(['src', 'runtime', 'plugins'].map(path => mkdir(join(folder, path), { recursive: true })));
+    await Promise.all([
+      writeFile(join(folder, 'package.json'), JSON.stringify({ name: 'unified-quota-checker', version,
+        repository: { url: `https://github.com/${repository}.git` } })),
+      writeFile(join(folder, 'portable-release.json'), JSON.stringify({ version, repository: options.repository ?? repository, platform: 'windows-x64' })),
+      writeFile(join(folder, 'accounts.json'), options.accounts ?? 'migrated accounts'),
+      writeFile(join(folder, 'plugins', 'local.mjs'), options.plugin ?? 'migrated extension'),
+      ...['QuotaTray.ps1', 'Start-QuotaTray.vbs', 'src/cli.mjs', 'runtime/node.exe'].map(path => writeFile(join(folder, path), 'Fixture only')),
+    ]);
+    return folder;
+  };
+  const current = await setup('0.2.11');
+  const eligible = await setup('0.2.10');
+  const differentAccounts = await setup('0.2.9', { accounts: 'older local configuration' });
+  const differentPlugin = await setup('0.2.8', { plugin: 'older local extension' });
+  const extraFile = await setup('0.2.7');
+  const otherProject = await setup('0.2.5', { repository: 'other/project' });
+  const newer = await setup('0.2.12');
+  await writeFile(join(extraFile, 'src', 'local-notes.txt'), 'Keep locally added files.');
+  await writeFile(join(current, '.installed-sha256'), digest);
+  const pointer = join(root, '.quota-active-release');
+  await writeFile(pointer, portableName('0.2.10'));
+  const powershell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const cleanup = fileURLToPath(new URL('../scripts/Remove-OldPortableReleases.ps1', import.meta.url));
+  const preview = async () => (await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy',
+    'RemoteSigned', '-File', cleanup, '-CurrentDirectory', current, '-WhatIf', '-Verbose'], { windowsHide: true, timeout: 10000 })).stdout;
+  assert.equal((await preview()).trim(), '');
+  await writeFile(pointer, portableName('0.2.11'));
+  const selected = await preview();
+  assert.ok(selected.includes(eligible), selected);
+  for (const preserved of [current, differentAccounts, differentPlugin, extraFile, otherProject, newer]) {
+    assert.ok(!selected.includes(preserved), selected);
+    await access(preserved);
+  }
+  await access(eligible);
+
+  await t.test('linked directories keep a release in place', async t => {
+    const linked = await setup('0.2.6');
+    const target = join(current, 'src', 'linked');
+    await mkdir(target);
+    try {
+      await symlink(target, join(linked, 'src', 'linked'), 'junction');
+    } catch (error) {
+      if (error.code !== 'EPERM') throw error;
+      t.skip('The test environment does not allow creating junctions.');
+      return;
+    }
+    assert.ok(!(await preview()).includes(linked));
+  });
 });

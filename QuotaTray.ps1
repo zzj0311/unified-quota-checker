@@ -48,6 +48,7 @@ $script:updateWorker = $null
 $script:updatePending = $null
 $script:updateMode = $null
 $script:nextLauncher = $null
+$script:cleanupPending = $false
 $script:snapshot = $null
 $script:lastError = $null
 $script:browserNotice = $null
@@ -411,6 +412,14 @@ function Receive-Refresh {
         $script:snapshot = $result
         Update-ConnectMenu
         Show-Snapshot
+        if ($script:cleanupPending) {
+            $script:cleanupPending = $false
+            $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+            $cleanup = Join-Path $root 'scripts\Remove-OldPortableReleases.ps1'
+            try {
+                Start-Process -FilePath $powershell -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' + $cleanup + '"') -WindowStyle Hidden
+            } catch { Write-Verbose 'Could not start portable release cleanup.' }
+        }
     } catch {
         if ($Verify -or $PreviewPath) { throw }
         $script:lastError = 'Could not read the quota worker response.'
@@ -594,7 +603,10 @@ try {
             try { $sender.Checked = Sync-TrayStartup @startupOptions -Enabled (-not $sender.Checked) }
             catch { [void][Windows.Forms.MessageBox]::Show('Could not update the Windows startup shortcut.', 'AI Quotas') }
         })
-        try { $startupItem.Checked = Sync-TrayStartup @startupOptions }
+        try {
+            $startupItem.Checked = Sync-TrayStartup @startupOptions
+            $script:cleanupPending = [IO.File]::Exists((Join-Path $root '.installed-sha256'))
+        }
         catch { $startupItem.ToolTipText = 'Could not configure the Windows startup shortcut.' }
     }
     [void]$menu.Items.Add([Windows.Forms.ToolStripSeparator]::new())

@@ -68,7 +68,7 @@ try {
     }
 } finally { $zip.Dispose() }
 
-$ship = @('src','providers','scripts\Install-PortableUpdate.ps1','scripts\TrayStartup.ps1','.env.example','accounts.example.json','package.json','QuotaTray.ps1','Start-QuotaTray.vbs','README.md')
+$ship = @('src','providers','scripts\Install-PortableUpdate.ps1','scripts\Remove-OldPortableReleases.ps1','scripts\TrayStartup.ps1','.env.example','accounts.example.json','package.json','QuotaTray.ps1','Start-QuotaTray.vbs','README.md')
 foreach ($item in $ship) {
     $target = Join-Path $stage $item
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))

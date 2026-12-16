@@ -15,7 +15,9 @@ When running from this source checkout, the launcher also looks for the portable
 
 ## Update the app
 
-Right-click the tray icon and choose **Check for updates**. If you accept a newer version, the app downloads the public GitHub Release, verifies its SHA-256 checksum, and starts the new portable copy alongside the old one. The updater carries over `accounts.json` and top-level `.mjs` provider extensions. Credential files under `%LOCALAPPDATA%` are shared across portable versions. The launcher in an earlier portable folder opens the active version in the same parent folder. Set `QUOTA_RELEASE_HOME` to choose a different updates directory.
+Right-click the tray icon and choose **Check for updates**. If you accept a newer version, the app downloads the public GitHub Release, verifies its SHA-256 checksum, and starts the new portable copy alongside the old one. The updater carries over `accounts.json` and top-level `.mjs` provider extensions. Credential files under `%LOCALAPPDATA%` are shared across portable versions. Set `QUOTA_RELEASE_HOME` to choose a different updates directory.
+
+After the updated tray starts and its worker responds, it sends superseded copies of the same app in the same folder to the Recycle Bin. It keeps copies that have files missing from the active version, different local settings or extensions, or linked directories. Use the launcher in the current version’s folder. The built-in Windows startup shortcut follows the active version.
 
 If an already-extracted copy from the official release reports a blocked PowerShell installer, choose **Yes** to open its Properties, select **Unblock**, and retry the update. You can also open **Properties** for `scripts\Install-PortableUpdate.ps1` in Explorer. If the tray itself will not open, follow the manual install steps above to extract the verified ZIP again.
 
