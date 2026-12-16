@@ -24,15 +24,25 @@ test('Windows startup shortcut follows portable releases and preserves the disab
     }
     $link = Join-Path $startup 'UnifiedQuotaChecker.lnk'
     $shell = New-Object -ComObject WScript.Shell
+    function Confirm-Launcher([string]$Launcher) {
+        $shortcut = $shell.CreateShortcut($link)
+        $expected = '//Nologo "' + [IO.Path]::GetFullPath($Launcher) + '"'
+        if ($shortcut.Arguments -ne $expected) {
+            throw "Expected shortcut arguments [$expected]. Found [$($shortcut.Arguments)]."
+        }
+        if ($shortcut.TargetPath -ne (Join-Path $env:SystemRoot 'System32\wscript.exe')) {
+            throw "Unexpected shortcut target [$($shortcut.TargetPath)]."
+        }
+    }
     if (-not (Sync-TrayStartup $first $startup $state)) { throw 'Expected startup to default to enabled.' }
-    if ($shell.CreateShortcut($link).Arguments -ne ('//Nologo "' + $first + '"')) { throw 'Unexpected first launcher.' }
+    Confirm-Launcher $first
     if (-not (Sync-TrayStartup $next $startup $state)) { throw 'Expected startup to remain enabled.' }
-    if ($shell.CreateShortcut($link).Arguments -ne ('//Nologo "' + $next + '"')) { throw 'The shortcut did not follow the update.' }
+    Confirm-Launcher $next
     if (@(Get-ChildItem -LiteralPath $startup -Filter '*.lnk').Count -ne 1) { throw 'Expected a single shortcut.' }
     if ((Sync-TrayStartup $next $startup $state -Enabled $false) -or [IO.File]::Exists($link)) { throw 'The shortcut was not removed.' }
     if ((Sync-TrayStartup $first $startup $state) -or [IO.File]::Exists($link)) { throw 'The disabled choice was lost.' }
     if (-not (Sync-TrayStartup $next $startup $state -Enabled $true)) { throw 'Could not re-enable startup.' }
-    if ($shell.CreateShortcut($link).Arguments -ne ('//Nologo "' + $next + '"')) { throw 'Unexpected re-enabled launcher.' }
+    Confirm-Launcher $next
     'Startup verified'
   `;
   const { stdout } = await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-Command', script], {
