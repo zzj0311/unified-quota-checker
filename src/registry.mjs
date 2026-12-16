@@ -34,7 +34,7 @@ export async function loadAccounts(providers, filename = 'accounts.json') {
   }
   if (!Array.isArray(config?.accounts) || !config.accounts.length) throw new ProviderError('Account configuration needs a nonempty accounts array.');
   const ids = new Set();
-  return config.accounts.map(entry => {
+  const accounts = config.accounts.map(entry => {
     if (!validId.test(entry?.id ?? '') || !providers.has(entry?.provider) || ids.has(entry.id)) {
       throw new ProviderError('Each configured account needs a unique lowercase ID and a known provider.');
     }
@@ -44,4 +44,11 @@ export async function loadAccounts(providers, filename = 'accounts.json') {
     ids.add(entry.id);
     return { id: entry.id, provider: entry.provider, label: String(entry.label ?? providers.get(entry.provider).label), options: entry.options ?? {} };
   });
+  const configured = new Set(accounts.map(account => account.provider));
+  for (const provider of providers.values()) {
+    if (provider.kind === 'balance' && provider.defaultAccount !== false && !ids.has(provider.id) && !configured.has(provider.id)) {
+      accounts.push({ id: provider.id, provider: provider.id, label: provider.label, options: {} });
+    }
+  }
+  return accounts;
 }

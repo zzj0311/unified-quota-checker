@@ -4,6 +4,8 @@
     { "id": "antigravity", "provider": "antigravity", "label": "Antigravity" },
     { "id": "gemini", "provider": "gemini", "label": "Gemini web" },
     { "id": "cursor", "provider": "cursor", "label": "Cursor" },
-    { "id": "kimi", "provider": "kimi", "label": "Kimi", "options": { "region": "china" } }
+    { "id": "kimi", "provider": "kimi", "label": "Kimi", "options": { "region": "china" } },
+    { "id": "kimi-cn-balance", "provider": "kimi-cn-balance", "label": "Kimi China" },
+    { "id": "deepseek-balance", "provider": "deepseek-balance", "label": "DeepSeek" }
   ]
 }

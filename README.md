@@ -8,6 +8,8 @@ A native Windows tray app for Codex, Antigravity, Gemini web, Cursor, and Kimi. 
 2. Double-click `Start-QuotaTray.vbs` in the extracted folder. If Windows puts the icon in the notification-area overflow, click **Show hidden icons**, then click **AI Quotas**.
 3. Connect the accounts below. The tray polls every five minutes. **Refresh** checks immediately and **Quit** closes the tray and its worker.
 
+The first normal launch of the portable release enables **Start with Windows** for the current user. The tray opens in the notification area at sign-in. Right-click the tray icon to change this setting. After moving the portable folder, open the launcher at its new location to update the startup shortcut.
+
 When running from this source checkout, the launcher also looks for the portable runtime at `G:\build\unifiedQuotaChecker\runtime\node.exe`. Set `QUOTA_NODE_EXE` to override runtime selection. The fallback is Node.js 22.13 or later on `PATH` or the Node runtime from an installed Codex app.
 
 ## Update the app
@@ -27,7 +29,7 @@ The tray refreshes every five minutes while it is running. **Refresh** checks im
 
 Right-click **AI Quotas → Connect with Chrome**, choose an account, and sign in on the provider’s website. Close the dedicated Chrome windows after signing in, then click **Refresh**. The tray starts Chrome only when refreshing configured profiles. It keeps browser profiles under `%LOCALAPPDATA%\UnifiedQuotaChecker\ChromeProfiles`, outside Google Drive. The default accounts share one dedicated profile. Additional account IDs each get their own profile.
 
-The tray reads usage in Chrome over a private process pipe. Chrome manages the sign-ins. Set `QUOTA_CHROME_EXE` to an absolute path if Chrome is installed in a nonstandard location. **Edit local settings or Kimi API key** opens `%LOCALAPPDATA%\UnifiedQuotaChecker\credentials.env` for optional settings, and `QUOTA_ENV_FILE` can point to another local file.
+The tray reads usage in Chrome over a private process pipe. Chrome manages the sign-ins. Set `QUOTA_CHROME_EXE` to an absolute path if Chrome is installed in a nonstandard location. **Edit local settings** opens `%LOCALAPPDATA%\UnifiedQuotaChecker\credentials.env` for optional settings, and `QUOTA_ENV_FILE` can point to another local file.
 
 | Provider | Setup | Usage shown |
 | --- | --- | --- |
@@ -39,6 +41,12 @@ The tray reads usage in Chrome over a private process pipe. Chrome manages the s
 
 For terminal setup, `node src/cli.mjs connect --account gemini` opens the corresponding dedicated sign-in window. Legacy options are available in `accounts.json` when needed. Set `options.source` to `cli` for Codex or Antigravity to use their installed CLIs, `cookie` for an existing Gemini or Cursor session header, or `web` for an existing Kimi web token.
 
+### API Balances
+
+Open **Edit local settings** from the tray menu and set `MOONSHOT_CN_API_KEY` for the Kimi China Open Platform or `DEEPSEEK_API_KEY` for DeepSeek. **API Balances** shows the account balance associated with each key. The Kimi Code subscription uses `KIMI_CODE_API_KEY` in **Remaining quota**. [Kimi China balance API](https://platform.kimi.com/docs/api/balance) [DeepSeek balance API](https://api-docs.deepseek.com/api/get-user-balance/)
+
+Use `show --account kimi-cn-balance` or `show --account deepseek-balance` with the CLI to check a single balance. A balance account can use `options.apiKeyEnv` to read a different variable from local settings.
+
 The default token history window is seven days. Use `historyDays` in an account's `options` to set 1–30 days. Read/input means uncached input where the data source provides that split. Write/output is the provider's output counter. Cache writes and zero values are displayed only when the source reports them or its format uses omitted protobuf counters for zero. Local log totals describe activity on this machine, and subscription percentages measure the provider's allowance. Each reading includes its scope and time range. Partial histories and stale readings are labeled.
 
 Cursor defaults to the active billing cycle for Cursor plan tokens and the active week for Grok Bot tokens, when the dashboard supplies those dates. `historyDays` overrides the displayed history window. The dashboard supplies the total for each product. The sampled usage events supply the input, output, and cache breakdown, which can cover fewer events. The estimate uses the dashboard’s included token total divided by the used fraction for the same allowance and period. It varies with the mix of models and token types. [Cursor's explanation of the two allowances](https://forum.cursor.com/t/does-grok-bot-consume-cursor-quota/171742/5)
@@ -49,7 +57,7 @@ Gemini web is the consumer app. Google AI Studio is a developer workbench for tr
 
 ## Add an account or provider
 
-Copy `accounts.example.json` to `accounts.json` to change the five defaults. Use unique account IDs. Multiple rows can use one provider with separate options. Gemini supports a numeric `authUser` account index for Google multi-sign-in. Codex's `home` option selects the local history and the CLI profile if CLI mode is selected. Antigravity's `home` option selects the local history root and the CLI home in CLI mode. Kimi supports `apiKeyEnv`, `webTokenEnv`, and `historyHome`. Legacy Gemini or Cursor cookie mode supports `cookieEnv`.
+Copy `accounts.example.json` to `accounts.json` to change the default accounts. Use unique account IDs. Multiple rows can use one provider with separate options. Gemini supports a numeric `authUser` account index for Google multi-sign-in. Codex's `home` option selects the local history and the CLI profile if CLI mode is selected. Antigravity's `home` option selects the local history root and the CLI home in CLI mode. Kimi supports `apiKeyEnv`, `webTokenEnv`, and `historyHome`. Legacy Gemini or Cursor cookie mode supports `cookieEnv`.
 
 For Codex, `options.source: "auth"` uses the existing sign-in in `options.home` (or `CODEX_HOME`, which defaults to `~/.codex`). The tray reads the current access token and sends it only to ChatGPT’s Codex usage endpoint. Codex remains responsible for renewing the sign-in. `options.source: "chrome"` uses the dedicated Chrome profile and briefly opens a regular Chrome window during checks. An account using keyring-only storage can use the Chrome option. [Codex credential storage](https://developers.openai.com/codex/auth)
 
@@ -79,6 +87,8 @@ export default {
 ```
 
 An adapter returns `quotas` and optionally `tokenUsage`, `tokenUsageGroups`, `tokenNote`, and `message`. Each token usage group has a `label` and can supply `tokenUsage` or a `tokenNote`. Use `makeTokenUsage` from `src/model.mjs` for reported token counters and `ProviderError` for user-facing errors. `request` supplies an abort signal and a per-request timeout. A `browserEntry(account)` function adds a Chrome connection menu item. During collection, `browser.withPage` can make same-origin requests or read responses for explicitly selected paths in the account's dedicated profile. Extensions execute as local JavaScript with the app's permissions.
+
+A provider with `kind: 'balance'` appears in **API Balances**. It returns `quotas: []` and a `balances` array with `currency`, `total`, and labeled `components` for each balance. The registry adds default balance providers to older configurations. Set `defaultAccount: false` for a balance extension that requires an explicit account entry.
 
 ## Verify locally
 

@@ -25,6 +25,11 @@ function display(snapshot) {
   for (const account of snapshot.accounts) {
     console.log(`\n${account.label} [${account.status}]`);
     if (account.message) console.log(`  ${account.message}`);
+    for (const balance of account.balances ?? []) {
+      console.log(`  Available balance ${balance.currency} ${balance.total}`);
+      for (const part of balance.components) console.log(`  ${part.label} ${balance.currency} ${part.amount}`);
+    }
+    if (typeof account.apiAvailable === 'boolean') console.log(`  API calls ${account.apiAvailable ? 'available' : 'unavailable'}`);
     for (const item of account.quotas) {
       const percent = item.remainingPercent === null ? 'Unknown' : `${Number(item.remainingPercent.toFixed(1))}% remaining`;
       const absolute = item.remaining === null ? '' : ` (${item.remaining} of ${item.limit} ${item.unit})`;
@@ -122,7 +127,7 @@ async function main() {
   const snapshot = await refresh(true);
   if (values.json) console.log(JSON.stringify(snapshot, null, 2));
   else display(snapshot);
-  if (snapshot.accounts.every(account => !account.quotas.length)) process.exitCode = 1;
+  if (snapshot.accounts.every(account => !account.quotas.length && !account.balances?.length)) process.exitCode = 1;
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

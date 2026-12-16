@@ -26,6 +26,13 @@ export function demoSnapshot(now = Date.now(), accountId) {
     { id: 'kimi', label: 'Kimi', source: 'Kimi membership', quotas: [
       window('monthly', 'Kimi membership', 'Monthly total', 64, 330),
     ], tokenUsage: tokens('Local Kimi Code session logs', 94816, 12063, 183606, 0) },
+    { id: 'kimi-cn-balance', label: 'Kimi China', kind: 'balance', quotas: [], balances: [
+      { currency: 'CNY', total: '49.58894', components: [{ label: 'Cash', amount: '-3.00001' }, { label: 'Vouchers', amount: '49.58894' }] },
+    ] },
+    { id: 'deepseek-balance', label: 'DeepSeek', kind: 'balance', quotas: [], apiAvailable: true, balances: [
+      { currency: 'CNY', total: '110.00', components: [{ label: 'Topped up', amount: '100.00' }, { label: 'Granted', amount: '10.00' }] },
+      { currency: 'USD', total: '0.00', components: [{ label: 'Topped up', amount: '0.00' }, { label: 'Granted', amount: '0.00' }] },
+    ] },
   ];
   const date = new Date(now).toISOString();
   return { demo: true, generatedAt: date, accounts: accounts.filter(a => !accountId || a.id === accountId)

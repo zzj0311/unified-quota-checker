@@ -13,7 +13,9 @@ export async function requestJson(url, { fetcher = fetch, timeoutMs = 7000, head
     if (!response.ok) {
       void response.body?.cancel().catch(() => {});
       const reason = [401, 403].includes(response.status) ? ' Sign in again or check the configured credential.' : '';
-      throw new ProviderError(`Usage endpoint returned HTTP ${response.status}.${reason}`);
+      const error = new ProviderError(`Usage endpoint returned HTTP ${response.status}.${reason}`);
+      error.status = response.status;
+      throw error;
     }
     const responseText = await response.text();
     if (asText) return responseText;

@@ -5,6 +5,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
 
 $root = $PSScriptRoot
+. (Join-Path $root 'scripts\TrayStartup.ps1')
 $appVersion = (Get-Content -Raw -LiteralPath (Join-Path $root 'package.json') | ConvertFrom-Json).version
 function Find-NodeRuntime {
     if ($env:QUOTA_NODE_EXE) { return $env:QUOTA_NODE_EXE }
@@ -50,7 +51,7 @@ $script:nextLauncher = $null
 $script:snapshot = $null
 $script:lastError = $null
 $script:browserNotice = $null
-$script:tokenView = $false
+$script:activeView = 'quota'
 $script:nextRefresh = [DateTime]::UtcNow
 $script:resetLabels = [Collections.Generic.List[Windows.Forms.Label]]::new()
 
@@ -133,7 +134,9 @@ $summaryLabel = New-Label 'Checking accounts...' $fontSmall $secondaryText 18 51
 $form.Controls.Add($summaryLabel)
 $quotaButton = New-Button 'Remaining quota' 17 83 123 29
 $tokenButton = New-Button 'Token usage' 146 83 105 29
-$form.Controls.AddRange(@($quotaButton, $tokenButton))
+$balanceButton = New-Button 'API Balances' 257 83 108 29
+$viewButtons = @{ quota = $quotaButton; tokens = $tokenButton; balances = $balanceButton }
+$form.Controls.AddRange(@($quotaButton, $tokenButton, $balanceButton))
 
 $list = [Windows.Forms.FlowLayoutPanel]::new()
 $list.FlowDirection = 'TopDown'
@@ -194,7 +197,25 @@ function New-QuotaCard($Account) {
         $card.Controls.Add($message)
         $y += 46
     }
-    if ($script:tokenView) {
+    if ($Account.kind -eq 'balance') {
+        foreach ($balance in $Account.balances) {
+            $total = "$($balance.currency) $($balance.total)"
+            $card.Controls.Add((New-Label 'Available balance' $fontSmall $secondaryText 13 $y 358 21))
+            $card.Controls.Add((New-Label $total $fontNumber $accent 13 ($y + 21) 358 30))
+            $y += 56
+            foreach ($part in $balance.components) {
+                $card.Controls.Add((New-Label "$($part.label) $($balance.currency) $($part.amount)" $fontSmall $secondaryText 13 $y 358 22))
+                $y += 23
+            }
+            $y += 8
+        }
+        if ($Account.apiAvailable -is [bool]) {
+            $availability = if ($Account.apiAvailable) { 'API calls available' } else { 'API calls unavailable' }
+            $availabilityColor = if ($Account.apiAvailable) { $secondaryText } else { $warningColor }
+            $card.Controls.Add((New-Label $availability $fontSmall $availabilityColor 13 $y 358 22))
+            $y += 24
+        }
+    } elseif ($script:activeView -eq 'tokens') {
         $groups = if ($Account.tokenUsageGroups) { @($Account.tokenUsageGroups) } else { @($Account) }
         foreach ($group in $groups) {
             if ($Account.tokenUsageGroups) {
@@ -286,6 +307,11 @@ function New-QuotaCard($Account) {
     return $card
 }
 
+function Get-ViewAccounts {
+    $balances = $script:activeView -eq 'balances'
+    $script:snapshot.accounts | Where-Object { ($_.kind -eq 'balance') -eq $balances }
+}
+
 function Update-Summary {
     $refreshButton.Enabled = $null -eq $script:pending
     if ($connectMenu) { $connectMenu.Enabled = ($null -eq $script:pending -and $connectMenu.DropDownItems.Count -gt 0) }
@@ -294,24 +320,26 @@ function Update-Summary {
     if ($script:browserNotice) { $summaryLabel.Text = $script:browserNotice; $tooltip.SetToolTip($summaryLabel, $script:browserNotice); return }
     if ($script:snapshot) {
         $time = (Get-Instant $script:snapshot.generatedAt).LocalDateTime.ToString('HH:mm')
-        $readable = @($script:snapshot.accounts | Where-Object { $_.status -eq 'ok' }).Count
-        $label = if ($script:snapshot.demo) { 'Sample data' } else { "$readable of $($script:snapshot.accounts.Count) accounts current" }
+        $accounts = @(Get-ViewAccounts)
+        $readable = @($accounts | Where-Object { $_.status -eq 'ok' }).Count
+        $label = if ($script:snapshot.demo) { 'Sample data' } else { "$readable of $($accounts.Count) accounts current" }
         $summaryLabel.Text = $label + $dot + "Checked $time"
         $tooltip.SetToolTip($summaryLabel, '')
     }
 }
 
 function Show-Snapshot {
-    $quotaButton.ForeColor = if ($script:tokenView) { $primaryText } else { $accent }
-    $tokenButton.ForeColor = if ($script:tokenView) { $accent } else { $primaryText }
-    $quotaButton.AccessibleDescription = if ($script:tokenView) { '' } else { 'Selected view' }
-    $tokenButton.AccessibleDescription = if ($script:tokenView) { 'Selected view' } else { '' }
+    foreach ($view in $viewButtons.Keys) {
+        $selected = $view -eq $script:activeView
+        $viewButtons[$view].ForeColor = if ($selected) { $accent } else { $primaryText }
+        $viewButtons[$view].AccessibleDescription = if ($selected) { 'Selected view' } else { '' }
+    }
     $scroll = -$list.AutoScrollPosition.Y
     $list.SuspendLayout()
     try {
         foreach ($control in @($list.Controls)) { $control.Dispose() }
         $script:resetLabels.Clear()
-        foreach ($account in $script:snapshot.accounts) { $list.Controls.Add((New-QuotaCard $account)) }
+        foreach ($account in (Get-ViewAccounts)) { $list.Controls.Add((New-QuotaCard $account)) }
     } finally { $list.ResumeLayout($true) }
     $list.AutoScrollPosition = [Drawing.Point]::new(0, $scroll)
     Update-Summary
@@ -383,7 +411,11 @@ function Receive-Refresh {
         $script:snapshot = $result
         Update-ConnectMenu
         Show-Snapshot
-    } catch { $script:lastError = 'Could not read the quota worker response.'; Update-Summary }
+    } catch {
+        if ($Verify -or $PreviewPath) { throw }
+        $script:lastError = 'Could not read the quota worker response.'
+        Update-Summary
+    }
 }
 
 function Start-ReleaseAction([string]$Mode, [string]$Version = '') {
@@ -453,8 +485,16 @@ function Show-Popup {
 }
 
 $refreshButton.Add_Click({ Request-Refresh $true })
-$quotaButton.Add_Click({ if ($script:tokenView) { $script:tokenView = $false; Show-Snapshot; $list.AutoScrollPosition = [Drawing.Point]::Empty } })
-$tokenButton.Add_Click({ if (-not $script:tokenView) { $script:tokenView = $true; Show-Snapshot; $list.AutoScrollPosition = [Drawing.Point]::Empty } })
+foreach ($view in $viewButtons.Keys) {
+    $button = $viewButtons[$view]
+    $button.Tag = $view
+    $button.Add_Click({ param($sender, $eventArgs)
+        if ($script:activeView -eq $sender.Tag) { return }
+        $script:activeView = $sender.Tag
+        $list.AutoScrollPosition = [Drawing.Point]::Empty
+        Show-Snapshot
+    })
+}
 $form.Add_Deactivate({ $form.Hide() })
 $form.Add_KeyDown({ param($sender, $eventArgs) if ($eventArgs.KeyCode -eq 'Escape') { $form.Hide() } })
 $form.Add_FormClosing({ param($sender, $eventArgs) if ($eventArgs.CloseReason -eq 'UserClosing') { $eventArgs.Cancel = $true; $form.Hide() } })
@@ -485,7 +525,8 @@ try {
         Request-Refresh $true
         if (-not $script:pending -or -not $script:pending.Wait(6000)) { throw 'Demo worker timed out.' }
         Receive-Refresh
-        if ($script:lastError -or $list.Controls.Count -ne 5) { throw 'The tray did not render all five demo accounts.' }
+        if ($script:lastError) { throw $script:lastError }
+        if ($list.Controls.Count -ne 5) { throw "The quota view rendered $($list.Controls.Count) of five demo accounts." }
         if ($PreviewPath) {
             $form.Location = [Drawing.Point]::new(-10000, -10000)
             $form.TopMost = $false
@@ -496,9 +537,16 @@ try {
             try { $form.DrawToBitmap($bitmap, [Drawing.Rectangle]::new(0, 0, $bitmap.Width, $bitmap.Height)); $bitmap.Save($PreviewPath) }
             finally { $bitmap.Dispose(); $form.Hide() }
         }
-        $script:tokenView = $true
+        $script:activeView = 'tokens'
         Show-Snapshot
         if ($list.Controls.Count -ne 5) { throw 'The token view did not render all five demo accounts.' }
+        $script:activeView = 'balances'
+        Show-Snapshot
+        $balanceText = @($list.Controls | ForEach-Object { $_.Controls } | ForEach-Object { $_.Text })
+        if ($list.Controls.Count -ne 2 -or $balanceText -notcontains 'CNY 49.58894' -or $balanceText -notcontains 'USD 0.00' -or
+            $balanceText -notcontains 'Cash CNY -3.00001' -or $balanceText -notcontains 'API calls available') {
+            throw 'The API Balances view did not render the demo amounts.'
+        }
         Write-Output "Tray smoke check passed using $nodePath"
         return
     }
@@ -513,7 +561,7 @@ try {
     $connectMenu.Enabled = $false
     [void]$menu.Items.Add($connectMenu)
     $updateItem = $menu.Items.Add('Check for updates...', $null, { Start-ReleaseAction 'check' })
-    [void]$menu.Items.Add('Edit local settings or Kimi API key', $null, {
+    [void]$menu.Items.Add('Edit local settings', $null, {
         try {
             $credentialFile = if ($env:QUOTA_ENV_FILE) { $env:QUOTA_ENV_FILE } else { Join-Path $env:LOCALAPPDATA 'UnifiedQuotaChecker\credentials.env' }
             $credentialFile = [IO.Path]::GetFullPath($credentialFile)
@@ -522,6 +570,20 @@ try {
             Start-Process -FilePath 'notepad.exe' -ArgumentList ('"' + $credentialFile + '"')
         } catch { [void][Windows.Forms.MessageBox]::Show('Could not open the local credentials file.', 'AI Quotas') }
     })
+    if (-not $Demo -and [IO.File]::Exists((Join-Path $root 'portable-release.json'))) {
+        $startupOptions = @{
+            Launcher = Join-Path $root 'Start-QuotaTray.vbs'
+            StartupDirectory = [Environment]::GetFolderPath('Startup')
+            StateDirectory = Join-Path $env:LOCALAPPDATA 'UnifiedQuotaChecker'
+        }
+        $startupItem = $menu.Items.Add('Start with Windows', $null, {
+            param($sender, $eventArgs)
+            try { $sender.Checked = Sync-TrayStartup @startupOptions -Enabled (-not $sender.Checked) }
+            catch { [void][Windows.Forms.MessageBox]::Show('Could not update the Windows startup shortcut.', 'AI Quotas') }
+        })
+        try { $startupItem.Checked = Sync-TrayStartup @startupOptions }
+        catch { $startupItem.ToolTipText = 'Could not configure the Windows startup shortcut.' }
+    }
     [void]$menu.Items.Add([Windows.Forms.ToolStripSeparator]::new())
     [void]$menu.Items.Add('Quit', $null, { $context.ExitThread() })
     $tray = [Windows.Forms.NotifyIcon]::new()
